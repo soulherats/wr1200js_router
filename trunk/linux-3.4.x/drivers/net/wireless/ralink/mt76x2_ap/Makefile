@@ -581,3 +581,31 @@ ifeq ($(CONFIG_RT_MC_SUPPORT),y)
 EXTRA_CFLAGS += -DMULTIPLE_CARD_SUPPORT
 endif
 
+
+ifeq ($(CONFIG_MT76X2_AP_SECURITY_IMPROVEMENT_SUPPORT),y)
+    EXTRA_CFLAGS += -DCONFIG_SECURITY_IMPROVEMENT_SUPPORT
+    EXTRA_CFLAGS += -DAPCLI_SECURITY_IMPROVEMENT_SUPPORT
+endif
+
+ifeq ($(CONFIG_MT76X2_AP_WPA3_SUPPORT),y)
+    EXTRA_CFLAGS += -DDOT11_SAE_SUPPORT
+    $(RT_DRV_NAME)-objs += $(RT_DRV_PATH)/common/sae.o
+    $(RT_DRV_NAME)-objs += $(RT_DRV_PATH)/common/crypt_bignum.o
+    $(RT_DRV_NAME)-objs += $(RT_DRV_PATH)/common/bn_lib.o
+    $(RT_DRV_NAME)-objs += $(RT_DRV_PATH)/common/ecc.o
+    EXTRA_CFLAGS += -DDOT11_SAE_OPENSSL_BN
+    ifeq ($(CONFIG_MT76X2_AP_APCLI),y)
+        EXTRA_CFLAGS += -DAPCLI_SAE_SUPPORT
+    endif
+endif
+
+ifeq ($(CONFIG_MT76X2_AP_OWE_SUPPORT),y)
+    EXTRA_CFLAGS += -DCONFIG_OWE_SUPPORT -DDOT11_SAE_OPENSSL_BN
+    $(RT_DRV_NAME)-objs += $(RT_DRV_PATH)/common/owe.o
+    $(RT_DRV_NAME)-objs += $(RT_DRV_PATH)/common/crypt_bignum.o
+    $(RT_DRV_NAME)-objs += $(RT_DRV_PATH)/common/bn_lib.o
+    $(RT_DRV_NAME)-objs += $(RT_DRV_PATH)/common/ecc.o
+    ifeq ($(CONFIG_MT76X2_AP_APCLI),y)
+        EXTRA_CFLAGS += -DAPCLI_OWE_SUPPORT
+    endif
+endif

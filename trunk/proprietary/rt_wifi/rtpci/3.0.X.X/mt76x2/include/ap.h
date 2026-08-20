@@ -351,5 +351,15 @@ VOID AP_E2PROM_IOCTL_PostCtrl(RTMP_IOCTL_INPUT_STRUCT *wrq, PSTRING msg);
 
 VOID IAPP_L2_UpdatePostCtrl(RTMP_ADAPTER *pAd, UINT8 *mac, INT bssid);
 
+typedef struct _AUTH_FRAME_INFO{
+	UCHAR addr1[MAC_ADDR_LEN];
+	UCHAR addr2[MAC_ADDR_LEN];
+	USHORT auth_alg;
+	USHORT auth_seq;
+	USHORT auth_status;
+	CHAR Chtxt[CIPHER_TEXT_LEN];
+#ifdef DOT11R_FT_SUPPORT
+	FT_INFO FtInfo;
+#endif /* DOT11R_FT_SUPPORT */
+}AUTH_FRAME_INFO;
 #endif  /* __AP_H__ */
-

@@ -50,12 +50,97 @@
 #ifdef APCLI_SUPPORT
 
 #include "rt_config.h"
+#ifdef ROAMING_ENHANCE_SUPPORT
+#include <net/arp.h>
+#endif /* ROAMING_ENHANCE_SUPPORT */
+
+static VOID set_mlme_rsn_ie(PRTMP_ADAPTER pAd, struct wifi_dev *wdev, PMAC_TABLE_ENTRY pEntry)
+{
+	UINT32 Idx;
+	
+	/* Set New WPA information */
+	Idx = BssTableSearch(&pAd->ScanTab, pEntry->Addr, wdev->channel);
+	if (Idx == BSS_NOT_FOUND) {
+		DBGPRINT(RT_DEBUG_TRACE, ("ASSOC - Can't find BSS after receiving Assoc response\n"));
+	} else {
+		/* Init variable */
+		pEntry->RSNIE_Len = 0;
+		NdisZeroMemory(pEntry->RSN_IE, MAX_LEN_OF_RSNIE);
+
+		/* Store appropriate RSN_IE for WPA SM negotiation later */
+		if ((wdev->AuthMode >= Ndis802_11AuthModeWPA)
+			&& (Idx < MAX_LEN_OF_BSS_TABLE)
+			&& (pAd->ScanTab.BssEntry[Idx].VarIELen != 0)) {
+			PUCHAR pVIE;
+			USHORT len;
+			PEID_STRUCT pEid;
+
+			pVIE = pAd->ScanTab.BssEntry[Idx].VarIEs;
+			len = pAd->ScanTab.BssEntry[Idx].VarIELen;
+
+			while (len > 0) {
+				pEid = (PEID_STRUCT) pVIE;
+				/* For WPA/WPAPSK */
+				if ((pEid->Eid == IE_WPA)
+					&& (NdisEqualMemory(pEid->Octet, WPA_OUI, 4))
+					&& ((Ndis802_11AuthModeWPA == wdev->AuthMode)
+					|| (Ndis802_11AuthModeWPAPSK == wdev->AuthMode))) {
+					NdisMoveMemory(pEntry->RSN_IE, pVIE, (pEid->Len + 2));
+					pEntry->RSNIE_Len = (pEid->Len + 2);
+					DBGPRINT(RT_DEBUG_TRACE,("%s():=> Store RSN_IE for WPA SM negotiation\n", __FUNCTION__));
+				}
+				/* For WPA2/WPA2PSK */
+				else if ((pEid->Eid == IE_RSN)
+					 && (NdisEqualMemory(pEid->Octet + 2, RSN_OUI, 3))
+					 && ((Ndis802_11AuthModeWPA2 == wdev->AuthMode)
+					|| (Ndis802_11AuthModeWPA2PSK == wdev->AuthMode)
+#ifdef APCLI_SAE_SUPPORT
+					|| (Ndis802_11AuthModeWPA3PSK == wdev->AuthMode)
+#endif
+#ifdef APCLI_OWE_SUPPORT
+					|| (Ndis802_11AuthModeOWE == wdev->AuthMode)
+#endif
+					)) {
+					NdisMoveMemory(pEntry->RSN_IE, pVIE, (pEid->Len + 2));
+					pEntry->RSNIE_Len = (pEid->Len + 2);
+					DBGPRINT(RT_DEBUG_TRACE,("%s():=> Store RSN_IE for WPA2 SM negotiation\n", __FUNCTION__));
+				}
+				
+#ifdef WAPI_SUPPORT
+				/* For WAPI */
+				else if ((pEid->Eid == IE_WAPI)
+					 && (NdisEqualMemory(pEid->Octet + 4, WAPI_OUI, 3))
+					 && ((Ndis802_11AuthModeWAICERT == wdev->AuthMode)
+					|| (Ndis802_11AuthModeWAIPSK == wdev->AuthMode))) {
+					NdisMoveMemory(pEntry->RSN_IE, pVIE, (pEid->Len + 2));
+					pEntry->RSNIE_Len = (pEid->Len + 2);
+					DBGPRINT(RT_DEBUG_TRACE,("%s():=> Store RSN_IE for WAPI SM negotiation\n", __FUNCTION__));
+				}
+#endif /* WAPI_SUPPORT */
+
+				pVIE += (pEid->Len + 2);
+				len -= (pEid->Len + 2);
+			}
+
+		}
+
+		if (pEntry->RSNIE_Len == 0) {
+			DBGPRINT(RT_DEBUG_TRACE, ("%s():=> no RSN_IE\n", __FUNCTION__));
+		} else {
+			hex_dump("RSN_IE", pEntry->RSN_IE, pEntry->RSNIE_Len);
+		}
+	}
+
+}
+
+
 
 BOOLEAN ApCliWaitProbRsp(PRTMP_ADAPTER pAd, USHORT ifIndex)
 {
         if (ifIndex >= MAX_APCLI_NUM)
                 return FALSE;
 
+	printk("%s()[%d]: %lu\n", __FUNCTION__, ifIndex, pAd->ApCfg.ApCliTab[ifIndex].SyncCurrState);
         return (pAd->ApCfg.ApCliTab[ifIndex].SyncCurrState == APCLI_JOIN_WAIT_PROBE_RSP) ?
                 TRUE : FALSE;
 }
@@ -714,37 +799,45 @@ BOOLEAN ApCliLinkUp(RTMP_ADAPTER *pAd, UCHAR ifIndex)
 
 				while (len > 0)
 				{
-					pEid = (PEID_STRUCT) pVIE;	
+					pEid = (PEID_STRUCT) pVIE;
 					/* For WPA/WPAPSK */
-					if ((pEid->Eid == IE_WPA) && (NdisEqualMemory(pEid->Octet, WPA_OUI, 4)) 
+					if ((pEid->Eid == IE_WPA) && (NdisEqualMemory(pEid->Octet, WPA_OUI, 4))
 						&& (pMacEntry->AuthMode == Ndis802_11AuthModeWPA || pMacEntry->AuthMode == Ndis802_11AuthModeWPAPSK))
 					{
 						NdisMoveMemory(pMacEntry->RSN_IE, pVIE, (pEid->Len + 2));
-						pMacEntry->RSNIE_Len = (pEid->Len + 2);							
+						pMacEntry->RSNIE_Len = (pEid->Len + 2);
 						DBGPRINT(RT_DEBUG_TRACE, ("ApCliLinkUp: Store RSN_IE for WPA SM negotiation \n"));
 					}
 					/* For WPA2/WPA2PSK */
 					else if ((pEid->Eid == IE_RSN) && (NdisEqualMemory(pEid->Octet + 2, RSN_OUI, 3))
-						&& (pMacEntry->AuthMode == Ndis802_11AuthModeWPA2 || pMacEntry->AuthMode == Ndis802_11AuthModeWPA2PSK))
+						&& (pMacEntry->AuthMode == Ndis802_11AuthModeWPA2
+						|| pMacEntry->AuthMode == Ndis802_11AuthModeWPA2PSK
+#ifdef APCLI_SAE_SUPPORT
+						|| pMacEntry->AuthMode == Ndis802_11AuthModeWPA3PSK
+#endif
+#ifdef APCLI_OWE_SUPPORT
+						|| pMacEntry->AuthMode == Ndis802_11AuthModeOWE
+#endif
+						))
 					{
 						NdisMoveMemory(pMacEntry->RSN_IE, pVIE, (pEid->Len + 2));
-						pMacEntry->RSNIE_Len = (pEid->Len + 2);	
+						pMacEntry->RSNIE_Len = (pEid->Len + 2);
 						DBGPRINT(RT_DEBUG_TRACE, ("ApCliLinkUp: Store RSN_IE for WPA2 SM negotiation \n"));
 					}
 
 					pVIE += (pEid->Len + 2);
 					len  -= (pEid->Len + 2);
-				}							
+				}
 			}
 
 			if (pMacEntry->RSNIE_Len == 0)
-			{			
-				DBGPRINT(RT_DEBUG_TRACE, ("ApCliLinkUp: root-AP has no RSN_IE \n"));			
+			{
+				DBGPRINT(RT_DEBUG_TRACE, ("ApCliLinkUp: root-AP has no RSN_IE \n"));
 			}
 			else
 			{
 				hex_dump("The RSN_IE of root-AP", pMacEntry->RSN_IE, pMacEntry->RSNIE_Len);
-			}		
+			}
 
 			SupportRate(pApCliEntry->MlmeAux.SupRate, pApCliEntry->MlmeAux.SupRateLen, pApCliEntry->MlmeAux.ExtRate,
 				pApCliEntry->MlmeAux.ExtRateLen, &pRates, &RatesLen, &MaxSupportedRate);
@@ -1442,6 +1535,11 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
 	UCHAR CliIdx;
 	PREPEATER_CLIENT_ENTRY pReptCliEntry = NULL;
 #endif /* MAC_REPEATER_SUPPORT */
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	BOOLEAN bWpa_4way_too_log = FALSE;
+	UCHAR TimeoutVal = 30;
+
+#endif
 
 	/* Reset is in progress, stop immediately */
 	if ( RTMP_TEST_FLAG(pAd, fRTMP_ADAPTER_RESET_IN_PROGRESS) ||
@@ -1599,47 +1697,55 @@ VOID ApCliIfMonitor(RTMP_ADAPTER *pAd)
  */
 BOOLEAN ApCliMsgTypeSubst(
 	IN PRTMP_ADAPTER pAd,
-	IN PFRAME_802_11 pFrame, 
-	OUT INT *Machine, 
+	IN PFRAME_802_11 pFrame,
+	OUT INT *Machine,
 	OUT INT *MsgType)
 {
 	USHORT Seq;
-	UCHAR EAPType; 
+#ifdef APCLI_SAE_SUPPORT
+	USHORT Alg;
+#endif
+	UCHAR EAPType;
 	BOOLEAN Return = FALSE;
 #ifdef WSC_AP_SUPPORT
 	UCHAR EAPCode;
     PMAC_TABLE_ENTRY pEntry;
 #endif /* WSC_AP_SUPPORT */
+	unsigned char hdr_len = LENGTH_802_11;
 
+#ifdef A4_CONN
+	if ((pFrame->Hdr.FC.FrDs == 1) && (pFrame->Hdr.FC.ToDs == 1))
+		hdr_len = LENGTH_802_11_WITH_ADDR4;
+#endif
 
 	/* only PROBE_REQ can be broadcast, all others must be unicast-to-me && is_mybssid; otherwise, */
 	/* ignore this frame */
 
 	/* WPA EAPOL PACKET */
 	if (pFrame->Hdr.FC.Type == FC_TYPE_DATA)
-	{		
-#ifdef WSC_AP_SUPPORT    
+	{
+#ifdef WSC_AP_SUPPORT
 	        /*WSC EAPOL PACKET */
 	        pEntry = MacTableLookup(pAd, pFrame->Hdr.Addr2);
-            if (pEntry && IS_ENTRY_APCLI(pEntry) && pAd->ApCfg.ApCliTab[pEntry->apidx].WscControl.WscConfMode != WSC_DISABLE)
+	        if (pEntry && IS_ENTRY_APCLI(pEntry) && pAd->ApCfg.ApCliTab[pEntry->func_tb_idx].WscControl.WscConfMode == WSC_ENROLLEE)
 	        {
 	            *Machine = WSC_STATE_MACHINE;
-	            EAPType = *((UCHAR*)pFrame + LENGTH_802_11 + LENGTH_802_1_H + 1);
-	            EAPCode = *((UCHAR*)pFrame + LENGTH_802_11 + LENGTH_802_1_H + 4);
+				EAPType = *((UCHAR *)pFrame + hdr_len + LENGTH_802_1_H + 1);
+				EAPCode = *((UCHAR *)pFrame + hdr_len + LENGTH_802_1_H + 4);
 	            Return = WscMsgTypeSubst(EAPType, EAPCode, MsgType);
 	        }
 	        if (!Return)
 #endif /* WSC_AP_SUPPORT */
 	        {
 	    		*Machine = WPA_STATE_MACHINE;
-	    		EAPType = *((UCHAR*)pFrame + LENGTH_802_11 + LENGTH_802_1_H + 1);
+				EAPType = *((UCHAR *)pFrame + hdr_len + LENGTH_802_1_H + 1);
 	    		Return = WpaMsgTypeSubst(EAPType, MsgType);
 	        }
 		return Return;
 	}
 	else if (pFrame->Hdr.FC.Type == FC_TYPE_MGMT)
 	{
-		switch (pFrame->Hdr.FC.SubType) 
+		switch (pFrame->Hdr.FC.SubType)
 		{
 			case SUBTYPE_ASSOC_RSP:
 				*Machine = APCLI_ASSOC_STATE_MACHINE;
@@ -1658,13 +1764,27 @@ BOOLEAN ApCliMsgTypeSubst(
 
 			case SUBTYPE_AUTH:
 				/* get the sequence number from payload 24 Mac Header + 2 bytes algorithm */
+#ifdef APCLI_SAE_SUPPORT
+				NdisMoveMemory(&Alg, &pFrame->Octet[0], sizeof(USHORT));
+#endif /* APCLI_SAE_SUPPORT */
+
 				NdisMoveMemory(&Seq, &pFrame->Octet[2], sizeof(USHORT));
+#ifdef APCLI_SAE_SUPPORT
+				if (Alg == AUTH_MODE_SAE && Seq == 1) {
+					*Machine = APCLI_AUTH_STATE_MACHINE;
+					*MsgType = APCLI_MT2_MLME_SAE_AUTH_COMMIT;
+				} else if (Alg == AUTH_MODE_SAE && Seq == 2) {
+					*Machine = APCLI_AUTH_STATE_MACHINE;
+					*MsgType = APCLI_MT2_MLME_SAE_AUTH_CONFIRM;
+				} else
+#endif /* APCLI_SAE_SUPPORT */
+
 				if (Seq == 2 || Seq == 4)
 				{
 					*Machine = APCLI_AUTH_STATE_MACHINE;
 					*MsgType = APCLI_MT2_PEER_AUTH_EVEN;
 				}
-				else 
+				else
 				{
 					return FALSE;
 				}
@@ -1751,19 +1871,24 @@ BOOLEAN ApCliPeerAssocRspSanity(
     OUT UCHAR *pNewExtChannelOffset,
     OUT PEDCA_PARM pEdcaParm,
     OUT UCHAR *pCkipFlag,
-    OUT IE_LISTS *ie_list) 
+    OUT IE_LISTS *ie_list)
 {
-	CHAR          IeType;
+	CHAR          IeType/*, *Ptr*/;
 	PFRAME_802_11 pFrame = (PFRAME_802_11)pMsg;
 	PEID_STRUCT   pEid;
 	ULONG         Length = 0;
-    
+#ifdef APCLI_OWE_SUPPORT
+	UCHAR *extension_id;
+	UCHAR *ext_ie_length;
+#endif
+
 	*pNewExtChannelOffset = 0xff;
 	*pHtCapabilityLen = 0;
 	*pAddHtInfoLen = 0;
 	COPY_MAC_ADDR(pAddr2, pFrame->Hdr.Addr2);
+	//Ptr = (CHAR *) pFrame->Octet;
 	Length += LENGTH_802_11;
-        
+
 	NdisMoveMemory(pCapabilityInfo, &pFrame->Octet[0], 2);
 	Length += 2;
 	NdisMoveMemory(pStatus,         &pFrame->Octet[2], 2);
@@ -1899,13 +2024,48 @@ BOOLEAN ApCliPeerAssocRspSanity(
 					}
 				}
 				break;
+#ifdef APCLI_OWE_SUPPORT
+			case IE_RSN:
+				/* Copy whole RSNIE context */
+				NdisMoveMemory(&ie_list->RSN_IE[0], pEid, pEid->Len + 2);
+				ie_list->RSNIE_Len = pEid->Len + 2;
+				break;
+
+			case IE_WLAN_EXTENSION:
+				/*parse EXTENSION EID*/
+				extension_id = (UCHAR *)pEid + 2;
+				switch (*extension_id) {
+				case IE_EXTENSION_ID_ECDH:
+					ext_ie_length = (UCHAR *)pEid + 1;
+					if (*ext_ie_length - 3 <= sizeof(ie_list->ecdh_ie.public_key))
+						os_zero_mem(ie_list->ecdh_ie.public_key, *ext_ie_length - 3);
+					else {
+						DBGPRINT(RT_DEBUG_ERROR, ("%s():IE_ECDH error\n", __func__));
+						break;
+					}
+					ie_list->ecdh_ie.ext_ie_id = IE_WLAN_EXTENSION;
+					ie_list->ecdh_ie.length = pEid->Len;
+					if (pEid->Len <= sizeof(ie_list->ecdh_ie) - 2)
+						NdisMoveMemory(&ie_list->ecdh_ie.ext_id_ecdh, pEid->Octet, pEid->Len);
+					else {
+						DBGPRINT(RT_DEBUG_ERROR, ("%s():IE_ECDH error\n", __func__));
+						break;
+					}
+					break;
+
+				default:
+				DBGPRINT(RT_DEBUG_ERROR,
+					("RESP IE_WLAN_EXTENSION: no handler for extension_id:%d\n", *extension_id));
+				break;
+				}
+#endif
 				default:
 					DBGPRINT(RT_DEBUG_TRACE, ("%s():ignore unrecognized EID = %d\n", __FUNCTION__, pEid->Eid));
 					break;
 		}
 
-		Length = Length + 2 + pEid->Len; 
-		pEid = (PEID_STRUCT)((UCHAR*)pEid + 2 + pEid->Len);        
+		Length = Length + 2 + pEid->Len;
+		pEid = (PEID_STRUCT)((UCHAR*)pEid + 2 + pEid->Len);
 	}
 
 	return TRUE;
@@ -2079,36 +2239,40 @@ INT ApCliAllowToSendPacket(
 
 /*
 	========================================================================
-	
+
 	Routine Description:
-		Validate the security configuration against the RSN information 
+		Validate the security configuration against the RSN information
 		element
 
 	Arguments:
 		pAdapter	Pointer	to our adapter
 		eid_ptr 	Pointer to VIE
-		
+
 	Return Value:
-		TRUE 	for configuration match 
+		TRUE 	for configuration match
 		FALSE	for otherwise
-		
+
 	Note:
-		
+
 	========================================================================
 */
 BOOLEAN ApCliValidateRSNIE(
-	IN RTMP_ADAPTER *pAd, 
+	IN RTMP_ADAPTER *pAd,
 	IN PEID_STRUCT pEid_ptr,
 	IN USHORT eid_len,
-	IN USHORT idx)
+	IN USHORT idx
+#ifdef APCLI_OWE_SUPPORT
+	, IN UCHAR Privacy
+#endif
+	)
 {
 	PUCHAR pVIE, pTmp;
 	UCHAR len;
-	PEID_STRUCT         pEid;			
+	PEID_STRUCT         pEid;
 	CIPHER_SUITE		WPA;			/* AP announced WPA cipher suite */
 	CIPHER_SUITE		WPA2;			/* AP announced WPA2 cipher suite */
 	USHORT Count;
-	UCHAR Sanity;	 
+	UCHAR Sanity;
 	PAPCLI_STRUCT pApCliEntry = NULL;
 	PRSN_IE_HEADER_STRUCT pRsnHeader;
 	NDIS_802_11_ENCRYPTION_STATUS	TmpCipher;
@@ -2118,6 +2282,31 @@ BOOLEAN ApCliValidateRSNIE(
 	NDIS_802_11_AUTHENTICATION_MODE WPA2_AuthMode;
 	NDIS_802_11_AUTHENTICATION_MODE WPA2_AuthModeAux;
 	struct wifi_dev *wdev;
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+	UCHAR end_field = 0;
+	UCHAR res = TRUE;
+#ifdef APCLI_OWE_SUPPORT
+	RSN_CAPABILITIES *pRSN_Cap = NULL;
+#endif
+#endif
+
+#if defined(APCLI_OWE_SUPPORT) || defined(APCLI_SAE_SUPPORT)
+	pApCliEntry = &pAd->ApCfg.ApCliTab[idx];
+#endif
+
+#ifdef APCLI_OWE_SUPPORT
+	if (pAd->ApCfg.ApCliTab[idx].wdev.AuthMode == Ndis802_11AuthModeOWE && (Privacy == 0)) {
+		pApCliEntry->pre_mac_entry.AuthMode = Ndis802_11AuthModeOpen;
+		pApCliEntry->pre_mac_entry.WepStatus = Ndis802_11WEPDisabled;
+		pApCliEntry->pre_mac_entry.GroupKeyWepStatus = Ndis802_11WEPDisabled;
+		pApCliEntry->PairCipher = Ndis802_11WEPDisabled;
+		pApCliEntry->GroupCipher = Ndis802_11WEPDisabled;
+		pApCliEntry->RsnCapability = 0;
+		pApCliEntry->bMixCipher = FALSE;
+		return TRUE; /* No Security */
+	}
+#endif
+
 
 	pVIE = (PUCHAR) pEid_ptr;
 	len	 = eid_len;
@@ -2289,14 +2478,30 @@ BOOLEAN ApCliValidateRSNIE(
 				break; /* End of case IE_WPA */
 			case IE_RSN:
 				pRsnHeader = (PRSN_IE_HEADER_STRUCT) pTmp;
-				
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				res = wpa_rsne_sanity(pTmp, le2cpu16(pRsnHeader->Length) + 2, &end_field);
+				if (res == FALSE)
+					return FALSE;
+
+				if (end_field < RSN_FIELD_GROUP_CIPHER)
+					WPA2.GroupCipher = Ndis802_11AESEnable;
+				if (end_field < RSN_FIELD_PAIRWISE_CIPHER)
+					WPA2.PairCipher = Ndis802_11AESEnable;
+				if (end_field < RSN_FIELD_AKM)
+					WPA2_AuthMode = Ndis802_11AuthModeWPA2PSK;
+#endif
 				/* 0. Version must be 1 */
 				/*  The pRsnHeader->Version exists in native little-endian order, so we may need swap it for RT_BIG_ENDIAN systems. */
 				if (le2cpu16(pRsnHeader->Version) != 1)
 				{
 					DBGPRINT(RT_DEBUG_ERROR, ("ApCliValidateRSNIE - RSN Version isn't 1(%d) \n", pRsnHeader->Version));
 					break;
-				}	
+				}
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				/*Check group cipher*/
+				if (end_field < RSN_FIELD_GROUP_CIPHER)
+					break;
+#endif
 
 				pTmp   += sizeof(RSN_IE_HEADER_STRUCT);
 
@@ -2331,12 +2536,22 @@ BOOLEAN ApCliValidateRSNIE(
 				pTmp += 1;
 
 				/* Get pairwise cipher counts */
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				if (end_field < RSN_FIELD_PAIRWISE_CIPHER)
+					break;
+#endif
 				NdisMoveMemory(&Count, pTmp, sizeof(USHORT));
 				Count = cpu2le16(Count);
-				
+
 				pTmp   += sizeof(USHORT);
 
 				/* 3. Get pairwise cipher */
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				if (Count == 0) {
+					DBGPRINT(RT_DEBUG_ERROR, ("[ERROR]%s : pairwise cipher count =0 !!!\n", __func__));
+					return FALSE;
+				}
+#endif
 				/* Parsing all unicast cipher suite */
 				while (Count > 0)
 				{
@@ -2373,12 +2588,22 @@ BOOLEAN ApCliValidateRSNIE(
 				}
 
 				/* Get AKM suite counts */
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				if (end_field < RSN_FIELD_AKM)
+					break;
+#endif
 				NdisMoveMemory(&Count, pTmp, sizeof(USHORT));
-				Count = cpu2le16(Count);		
+				Count = cpu2le16(Count);
 
 				pTmp   += sizeof(USHORT);
 
 				/* Parse AKM ciphers */
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				if (Count == 0) {
+					DBGPRINT(RT_DEBUG_ERROR, ("[ERROR]%s : AKM cipher count =0 !!!\n", __func__));
+					return FALSE;
+				}
+#endif
 				/* Parsing all AKM cipher suite */
 				while (Count > 0)
 				{
@@ -2386,15 +2611,30 @@ BOOLEAN ApCliValidateRSNIE(
 					pTmp   += 3;
 					TmpAuthMode = Ndis802_11AuthModeOpen;
 					switch (*pTmp)
-					{	
+					{
 						case 1:
 							/* WPA2-enterprise */
-							TmpAuthMode = Ndis802_11AuthModeWPA2;							
+							TmpAuthMode = Ndis802_11AuthModeWPA2;
 							break;
 						case 2:
+#ifdef APCLI_DOT11W_PMF_SUPPORT
+#ifdef DOT11W_PMF_SUPPORT
+						case 6:
+#endif /* DOT11W_PMF_SUPPORT */
+#endif /* APCLI_DOT11W_PMF_SUPPORT */
 							/* WPA2-personal */
-							TmpAuthMode = Ndis802_11AuthModeWPA2PSK;									    	
+							TmpAuthMode = Ndis802_11AuthModeWPA2PSK;
 							break;
+#ifdef APCLI_SAE_SUPPORT
+						case 8:
+							TmpAuthMode = Ndis802_11AuthModeWPA3PSK;
+							break;
+#endif
+#ifdef APCLI_OWE_SUPPORT
+						case 18:
+							TmpAuthMode = Ndis802_11AuthModeOWE;
+							break;
+#endif
 						default:
 							break;
 					}
@@ -2409,8 +2649,22 @@ BOOLEAN ApCliValidateRSNIE(
 						WPA2_AuthModeAux = TmpAuthMode;
 					}
 				    pTmp++;
-					Count--;										
+					Count--;
 				}
+
+#ifdef APCLI_OWE_SUPPORT
+				if (end_field >= RSN_FIELD_RSN_CAP) {
+
+					pRSN_Cap = (RSN_CAPABILITIES *) pTmp;
+
+					if (pApCliEntry->pre_mac_entry.AuthMode == Ndis802_11AuthModeOWE) {
+					/*OWE connection should be allowed with only OWE AP*/
+					/*which has PMF Capable and PMF required set*/
+						if ((pRSN_Cap->field.MFPC == 0) || (pRSN_Cap->field.MFPR == 0))
+							return FALSE;
+					}
+				}
+#endif
 
 				/* Check the Pair & Group, if different, turn on mixed mode flag */
 				if (WPA2.GroupCipher != WPA2.PairCipher)
@@ -2588,50 +2842,84 @@ BOOLEAN ApCliValidateRSNIE(
 
 		Sanity |= 0x2;
 	}
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	else if (wdev->AuthMode == Ndis802_11AuthModeWPA3PSK || wdev->AuthMode == Ndis802_11AuthModeOWE) {
 
-	if (Sanity == 0) 
+#ifdef APCLI_SAE_SUPPORT
+		if (WPA2_AuthMode == Ndis802_11AuthModeWPA2PSK &&
+			wdev->AuthMode == Ndis802_11AuthModeWPA3PSK) {
+			pApCliEntry->pre_mac_entry.AuthMode = Ndis802_11AuthModeWPA2PSK;
+			Sanity |= 0x2;
+		}
+#endif
+#ifdef APCLI_OWE_SUPPORT
+		/*Disallow TKIP cipher with OWE*/
+		if (WPA2_AuthMode == Ndis802_11AuthModeOWE &&
+			pApCliEntry->PairCipher == Ndis802_11TKIPEnable)
+			Sanity = 0;
+#endif
+#ifdef APCLI_SAE_SUPPORT
+		else if ((WPA2_AuthMode == Ndis802_11AuthModeWPA3PSK &&
+			WPA2_AuthModeAux == Ndis802_11AuthModeWPA2PSK) &&
+			(wdev->AuthMode == Ndis802_11AuthModeWPA3PSK)) {
+			pApCliEntry->pre_mac_entry.AuthMode = Ndis802_11AuthModeWPA3PSK;
+			Sanity |= 0x2;
+		}
+#endif
+
+	}
+#endif
+	if (Sanity == 0)
 	{
 		DBGPRINT(RT_DEBUG_ERROR, ("ApCliValidateRSNIE - Validate RSIE Failure \n"));
 		return FALSE;
 	}
 
+
+
 	/*Re-assign pairwise-cipher and group-cipher. Re-build RSNIE. */
 	if ((wdev->AuthMode == Ndis802_11AuthModeWPA) || (wdev->AuthMode == Ndis802_11AuthModeWPAPSK))
 	{
 		pApCliEntry->GroupCipher = WPA.GroupCipher;
-			
+
 		if (wdev->WepStatus == WPA.PairCipher)
 			pApCliEntry->PairCipher = WPA.PairCipher;
 		else if (WPA.PairCipherAux != Ndis802_11WEPDisabled)
 			pApCliEntry->PairCipher = WPA.PairCipherAux;
 		else	/* There is no PairCipher Aux, downgrade our capability to TKIP */
-			pApCliEntry->PairCipher = Ndis802_11TKIPEnable;			
-	}
-	else if ((wdev->AuthMode == Ndis802_11AuthModeWPA2) || (wdev->AuthMode == Ndis802_11AuthModeWPA2PSK))
-	{
+			pApCliEntry->PairCipher = Ndis802_11TKIPEnable;
+	} else if ((wdev->AuthMode == Ndis802_11AuthModeWPA2)
+			|| (wdev->AuthMode == Ndis802_11AuthModeWPA2PSK)
+#ifdef APCLI_SAE_SUPPORT
+			|| (wdev->AuthMode == Ndis802_11AuthModeWPA3PSK)
+#endif
+#ifdef APCLI_OWE_SUPPORT
+			|| (wdev->AuthMode == Ndis802_11AuthModeOWE)
+#endif
+			) {
 		pApCliEntry->GroupCipher = WPA2.GroupCipher;
-			
+
 		if (wdev->WepStatus == WPA2.PairCipher)
 			pApCliEntry->PairCipher = WPA2.PairCipher;
 		else if (WPA2.PairCipherAux != Ndis802_11WEPDisabled)
 			pApCliEntry->PairCipher = WPA2.PairCipherAux;
 		else	/* There is no PairCipher Aux, downgrade our capability to TKIP */
-			pApCliEntry->PairCipher = Ndis802_11TKIPEnable;					
+			pApCliEntry->PairCipher = Ndis802_11TKIPEnable;
 	}
 
 	/* Set Mix cipher flag */
 	if (pApCliEntry->PairCipher != pApCliEntry->GroupCipher)
 	{
-		pApCliEntry->bMixCipher = TRUE;	
+		pApCliEntry->bMixCipher = TRUE;
 
 		/* re-build RSNIE */
 		/*RTMPMakeRSNIE(pAd, pApCliEntry->AuthMode, pApCliEntry->WepStatus, (idx + MIN_NET_DEVICE_FOR_APCLI)); */
 	}
-	
+
 	/* re-build RSNIE */
 	RTMPMakeRSNIE(pAd, wdev->AuthMode, wdev->WepStatus, (idx + MIN_NET_DEVICE_FOR_APCLI));
-	
-	return TRUE;	
+
+	return TRUE;
 }
 
 
@@ -3210,16 +3498,29 @@ BOOLEAN ApCli_Close(RTMP_ADAPTER *pAd, PNET_DEV dev_p)
 		wdev = &apcli_entry->wdev;
 		if (wdev->if_dev == dev_p)
 		{
-#ifdef WPA_SUPPLICANT_SUPPORT
-			RtmpOSWrielessEventSend(pAd->net_dev, RT_WLAN_EVENT_CUSTOM, RT_INTERFACE_DOWN, NULL, NULL, 0);
+#ifdef MWDS
+			MWDSDisable(pAd, ifIndex, FALSE, TRUE);
+#endif /* MWDS */
 
-			if (apcli_entry->wpa_supplicant_info.pWpaAssocIe)
-			{
-				os_free_mem(NULL, apcli_entry->wpa_supplicant_info.pWpaAssocIe);
-				apcli_entry->wpa_supplicant_info.pWpaAssocIe = NULL;
-				apcli_entry->wpa_supplicant_info.WpaAssocIeLen = 0;
+#if defined(MAP_SUPPORT) && defined(A4_CONN)
+		if (IS_MAP_ENABLE(pAd))
+			map_a4_deinit(pAd, wdev->func_idx, FALSE);
+#endif
+
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+			NdisFreeSpinLock(&apcli_entry->SavedPMK_lock);
+#endif
+#if defined(CONFIG_WIFI_PKT_FWD) || defined(CONFIG_WIFI_PKT_FWD_MODULE)
+			if (wf_fwd_delete_repeater_mapping) {
+				DBGPRINT(RT_DEBUG_OFF, ("%s() 7603 wf_fwd_delete_repeater_mapping.\n", __func__));
+				wf_fwd_delete_repeater_mapping(pAd);
 			}
-#endif /* WPA_SUPPLICANT_SUPPORT */
+
+			if (wf_fwd_remove_adapter) {
+				DBGPRINT(RT_DEBUG_OFF, ("%s() 7603 wf_fwd_remove_adapter.\n", __func__));
+				wf_fwd_remove_adapter(pAd);
+			}
+#endif
 
 			RTMP_OS_NETDEV_STOP_QUEUE(dev_p);
 
@@ -3392,98 +3693,82 @@ BOOLEAN ApCliAutoConnectExec(
 {
 	POS_COOKIE  	pObj = (POS_COOKIE) pAd->OS_Cookie;
 	UCHAR			ifIdx, CfgSsidLen, entryIdx;
-	STRING			*pCfgSsid;
+	RTMP_STRING *pCfgSsid;
 	BSS_TABLE		*pScanTab, *pSsidBssTab;
-	PAPCLI_STRUCT pApCliEntry = NULL;
-	struct wifi_dev *wdev;
-	
+	PAPCLI_STRUCT	pApCliEntry = NULL;
+
+	BSS_ENTRY *pBssEntry = NULL;
+
+#ifdef APCLI_OWE_SUPPORT
+	UCHAR switch_to_owe_channel = 0;
+	BOOLEAN bupdate_owe_trans = FALSE;
+	BSS_TABLE	*powe_bss_tab = NULL;
+	APCLI_STRUCT *papcli_entry = NULL;
+	UCHAR Channel = 0;
+	struct wifi_dev *wdev = NULL;
+#endif
+	UCHAR tempBuf[20];
 	DBGPRINT(RT_DEBUG_TRACE, ("---> ApCliAutoConnectExec()\n"));
 
-	pObj->ioctl_if_type = INT_APCLI;
-
-	for(ifIdx=0; ifIdx<MAX_APCLI_NUM; ifIdx++)
-	{
-		if (pAd->ApCfg.ApCliTab[ifIdx].AutoConnectFlag == TRUE)
-			break;
-	}
-
-	if(ifIdx >= MAX_APCLI_NUM)
-	{
-		DBGPRINT(RT_DEBUG_ERROR, ("Error  ifIdx=%d\n", ifIdx));
-		return FALSE;
-	}
-
-#ifdef WSC_AP_SUPPORT
-	if ((pAd->ApCfg.ApCliTab[ifIdx].WscControl.WscConfMode != WSC_DISABLE) &&
-	    (pAd->ApCfg.ApCliTab[ifIdx].WscControl.bWscTrigger == TRUE))
-	{
-		pAd->ApCfg.ApCliAutoConnectRunning = FALSE;
-		return FALSE;
-	}
-#endif /* WSC_AP_SUPPORT */
-
+	ifIdx = pObj->ioctl_if;
 	CfgSsidLen = pAd->ApCfg.ApCliTab[ifIdx].CfgSsidLen;
 	pCfgSsid = pAd->ApCfg.ApCliTab[ifIdx].CfgSsid;
 	pScanTab = &pAd->ScanTab;
-	pSsidBssTab = &pAd->MlmeAux.SsidBssTab;
+	pSsidBssTab = &pAd->ApCfg.ApCliTab[ifIdx].MlmeAux.SsidBssTab;
 	pSsidBssTab->BssNr = 0;
-	
-	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIdx];
-    wdev = &pApCliEntry->wdev;
+
+	if (pAd->ApCfg.ApCliTab[ifIdx].AutoConnectFlag != TRUE) {
+		DBGPRINT(RT_DEBUG_TRACE, ("AutoConnect is not Enable.\n"));
+		return FALSE;
+	}
+#ifdef APCLI_OWE_SUPPORT
+	papcli_entry = &pAd->ApCfg.ApCliTab[ifIdx];
+	if (papcli_entry->wdev.AuthMode == Ndis802_11AuthModeOWE) {
+
+		powe_bss_tab = &papcli_entry->MlmeAux.owe_bss_tab;
+		powe_bss_tab->BssNr = 0;
+
+
+		BssTableInit(powe_bss_tab);
+
+		apcli_reset_owe_parameters(pAd, ifIdx);
+
+
+		/*Find out APs with the OWE transition IE and store in owe_bss_tab**/
+		for (entryIdx = 0; entryIdx < pScanTab->BssNr; entryIdx++) {
+			BSS_ENTRY *pBssEntry = &pScanTab->BssEntry[entryIdx];
+
+			if (pBssEntry->Channel == 0)
+				continue;
+
+			if ((pBssEntry->owe_trans_ie_len > 0) &&
+				(powe_bss_tab->BssNr < MAX_LEN_OF_BSS_TABLE)) {
+				NdisMoveMemory(&powe_bss_tab->BssEntry[powe_bss_tab->BssNr++],
+								pBssEntry, sizeof(BSS_ENTRY));
+
+			}
+		}
+
+		if (powe_bss_tab->BssNr < MAX_LEN_OF_BSS_TABLE)
+			NdisZeroMemory(&powe_bss_tab->BssEntry[powe_bss_tab->BssNr], sizeof(BSS_ENTRY));
+	}
+
+#endif
+
 	/*
-		Find out APs with the desired SSID.  
+		Find out APs with the desired SSID.
 	*/
 	for (entryIdx=0; entryIdx<pScanTab->BssNr;entryIdx++)
 	{
-		BSS_ENTRY *pBssEntry = &pScanTab->BssEntry[entryIdx];
-        BOOLEAN bAddEntry = FALSE;
-		
+		pBssEntry = &pScanTab->BssEntry[entryIdx];
+
 		if ( pBssEntry->Channel == 0)
 			break;
 
 		if (NdisEqualMemory(pCfgSsid, pBssEntry->Ssid, CfgSsidLen) &&
-							(CfgSsidLen == pBssEntry->SsidLen) &&
+							(pBssEntry->SsidLen) &&
 							(pSsidBssTab->BssNr < MAX_LEN_OF_BSS_TABLE))
 		{
-
-			if (wdev->bWpaAutoMode == TRUE)
-        	{
-				DBGPRINT(RT_DEBUG_TRACE,("WPA_AUTO Mode under the APCLI_AUTO_CONNECT mode\n"));
-				if (pBssEntry->WPA2.PairCipher != Ndis802_11WEPDisabled)
-				{
-					DBGPRINT(RT_DEBUG_TRACE, ("WPA_AUTO Mode peerAp: RSN IE (ApCliAutoConnect)\n"));
-					wdev->AuthMode =  pBssEntry->AuthMode;
-				}
-				else if (pBssEntry->WPA.PairCipher != Ndis802_11WEPDisabled)
-				{
-					DBGPRINT(RT_DEBUG_TRACE, ("WPA_AUTO Mode peerAp: WPA IE (ApCliAutoConnect)\n"));
-					wdev->AuthMode =  pBssEntry->AuthMode;
-				}
-				else
-				{
-					DBGPRINT(RT_DEBUG_TRACE, ("WPA_AUTO Mode peerAp: no Rsn/WPA IE (ApCliAutoConnect)\n"));
-				}
-			}
-      
-            if (wdev->bEncryptAutoMode == TRUE)
-			{
-				DBGPRINT(RT_DEBUG_TRACE,("ENCRYPT_AUTO Mode under the APCLI_AUTO_CONNECT mode\n"));
-				if (pBssEntry->WPA2.PairCipher != Ndis802_11WEPDisabled)
-				{
-					DBGPRINT(RT_DEBUG_TRACE, ("ENCRYPT_AUTO Mode peerAp: RSN IE (ApCliAutoConnect)\n"));
-					wdev->WepStatus = pBssEntry->WPA2.PairCipher;
-				}
-				else if (pBssEntry->WPA.PairCipher != Ndis802_11WEPDisabled)
-				{
-					DBGPRINT(RT_DEBUG_TRACE, ("ENCRYPT_AUTO Mode peerAp: WPA IE (ApCliAutoConnect)\n"));
-                                        wdev->WepStatus = pBssEntry->WPA.PairCipher;
-				}
-				else
-				{
-					DBGPRINT(RT_DEBUG_TRACE, ("ENCRYPT_AUTO Mode peerAp: no Rsn/WPA IE (ApCliAutoConnect)\n"));
-				}
-			}
-			
 			if (ApcliCompareAuthEncryp(&pAd->ApCfg.ApCliTab[ifIdx],
 										pBssEntry->AuthMode,
 										pBssEntry->AuthModeAux,
@@ -3505,6 +3790,12 @@ BOOLEAN ApCliAutoConnectExec(
 						("I/F(%s%d) ApCliAutoConnectExec::(AuthMode=%s, EncrypType=%s)\n", INF_APCLI_DEV_NAME, ifIdx,
 						GetAuthMode(pBssEntry->AuthMode),
 						GetEncryptType(pBssEntry->WepStatus)) );
+                
+                BOOLEAN bAddEntry;
+
+                
+                pApCliEntry = &pAd->ApCfg.ApCliTab[ifIdx];
+
                 
                 if(MAC_ADDR_EQUAL(pApCliEntry->CfgApCliBssid, ZERO_MAC_ADDR))
                 {
@@ -3724,57 +4015,44 @@ BOOLEAN ApcliCompareAuthEncryp(
 	if (tempAuthMode <= Ndis802_11AuthModeAutoSwitch)
 	{
 		tempAuthMode = Ndis802_11AuthModeOpen;
-		return ((tempAuthMode == AuthMode || 		
+		return ((tempAuthMode == AuthMode ||
 				tempAuthMode == AuthModeAux) &&
 				(tempWEPstatus == WEPstatus) );
 	}
 	else if (tempAuthMode <= Ndis802_11AuthModeWPA2PSK)
 	{
-		return ((tempAuthMode == AuthMode || 		
+		return ((tempAuthMode == AuthMode ||
 			tempAuthMode == AuthModeAux) &&
 			(tempWEPstatus == WPA.GroupCipher||
 			tempWEPstatus == WPA.PairCipher) );
 	}
-	else
-	{
+#ifdef APCLI_SAE_SUPPORT
+	else if (tempAuthMode == Ndis802_11AuthModeWPA3PSK) {
+		return ((tempAuthMode == AuthMode ||
+			tempAuthMode == AuthModeAux ||
+			AuthMode == Ndis802_11AuthModeWPA2PSK) &&
+			(tempWEPstatus == WPA.GroupCipher ||
+			tempWEPstatus == WPA.PairCipher));
+	}
+#endif
+#ifdef APCLI_OWE_SUPPORT
+	else if (tempAuthMode == Ndis802_11AuthModeOWE) {
+		return ((tempAuthMode == AuthMode ||
+			tempAuthMode == AuthModeAux ||
+			AuthMode == Ndis802_11AuthModeOpen) &&
+			(tempWEPstatus == WPA.GroupCipher ||
+			tempWEPstatus == WPA.PairCipher));
+	}
+#endif
+
+	else {
 		/* not supported cases */
 		return FALSE;
 	}
 
 }
-
-VOID RTMPApCliReconnectionCheck(
-	IN PRTMP_ADAPTER pAd)
-{
-	INT i;
-	PCHAR	pApCliSsid, pApCliCfgSsid;
-	UCHAR	CfgSsidLen;
-	NDIS_802_11_SSID Ssid;
-	
-	if (pAd->ApCfg.ApCliAutoConnectRunning == FALSE)
-	{
-		for (i = 0; i < MAX_APCLI_NUM; i++)
-		{
-			pApCliSsid = pAd->ApCfg.ApCliTab[i].Ssid;
-			pApCliCfgSsid = pAd->ApCfg.ApCliTab[i].CfgSsid;
-			CfgSsidLen = pAd->ApCfg.ApCliTab[i].CfgSsidLen;
-			if ((pAd->ApCfg.ApCliTab[i].CtrlCurrState < APCLI_CTRL_AUTH ||
-				!NdisEqualMemory(pApCliSsid, pApCliCfgSsid, CfgSsidLen)) &&
-				pAd->ApCfg.ApCliTab[i].CfgSsidLen > 0 && 
-				pAd->Mlme.OneSecPeriodicRound % 10 == 0)
-			{
-				DBGPRINT(RT_DEBUG_TRACE, (" %s(): Scan channels for AP (%s)\n", 
-							__FUNCTION__, pApCliCfgSsid));
-				pAd->ApCfg.ApCliAutoConnectRunning = TRUE;
-				Ssid.SsidLength = CfgSsidLen;
-				NdisCopyMemory(Ssid.Ssid, pApCliCfgSsid, CfgSsidLen);
-				ApSiteSurvey(pAd, &Ssid, SCAN_ACTIVE, FALSE);
-				
-			}	
-		}
-	}
-}
 #endif /* APCLI_AUTO_CONNECT_SUPPORT */
+
 /*
 	===================================================
 
@@ -3855,5 +4133,228 @@ VOID ApCliRxOpenWEPCheck(
 	}
 }
 
-#endif /* APCLI_SUPPORT */
 
+INT apcli_add_pmkid_cache(
+	IN	PRTMP_ADAPTER	pAd,
+	IN UCHAR *paddr,
+	IN UCHAR *pmkid,
+	IN UCHAR *pmk,
+	IN UINT8 pmk_len,
+	IN UINT8 if_index
+#ifdef MAC_REPEATER_SUPPORT
+	, IN UINT8 cli_idx
+#endif
+	)
+
+{
+	PAPCLI_STRUCT papcli_entry = NULL;
+#ifdef MAC_REPEATER_SUPPORT
+	PREPEATER_CLIENT_ENTRY preptcli_entry = NULL;
+#endif
+	INT cached_idx;
+	PBSSID_INFO psaved_pmk = NULL;
+	PUINT psaved_pmk_num = NULL;
+	UCHAR update_pmkid = FALSE;
+	VOID *psaved_pmk_lock = NULL;
+
+
+#ifdef MAC_REPEATER_SUPPORT
+	if (cli_idx != 0xff) {
+		preptcli_entry = &pAd->ApCfg.ApCliTab[if_index].RepeaterCli[cli_idx];
+		papcli_entry = &pAd->ApCfg.ApCliTab[if_index];
+		psaved_pmk = (PBSSID_INFO)&preptcli_entry->SavedPMK[0];
+		psaved_pmk_num = &preptcli_entry->SavedPMKNum;
+		psaved_pmk_lock = (VOID *)&preptcli_entry->SavedPMK_lock;
+
+
+	} else
+#endif
+	{
+		papcli_entry = &pAd->ApCfg.ApCliTab[if_index];
+		psaved_pmk = (PBSSID_INFO)&papcli_entry->SavedPMK[0];
+		psaved_pmk_num = &papcli_entry->SavedPMKNum;
+		psaved_pmk_lock = (VOID *)&papcli_entry->SavedPMK_lock;
+	}
+
+	cached_idx = apcli_search_pmkid_cache(pAd, paddr, if_index
+#ifdef MAC_REPEATER_SUPPORT
+		, cli_idx
+#endif
+		);
+
+	if (psaved_pmk_lock)
+		NdisAcquireSpinLock(psaved_pmk_lock);
+
+
+	if (cached_idx != INVALID_PMKID_IDX) {
+		MTWF_LOG(DBG_CAT_SEC, CATSEC_SAE, DBG_LVL_OFF,
+			("%s :PMKID found, %d\n", __func__, cached_idx));
+	} else {
+/* Find free cache entry */
+		for (cached_idx = 0; cached_idx < PMKID_NO; cached_idx++) {
+			if (psaved_pmk[cached_idx].Valid == FALSE)
+				break;
+		}
+
+		if (cached_idx < PMKID_NO) {
+			MTWF_LOG(DBG_CAT_SEC, CATSEC_SAE, DBG_LVL_OFF,
+				("Free Cache entry found,cached_idx %d\n", cached_idx));
+			*psaved_pmk_num = *psaved_pmk_num + 1;
+
+		} else {
+			MTWF_LOG(DBG_CAT_SEC, CATSEC_SAE, DBG_LVL_OFF,
+				("cache full, overwrite cached_idx 0\n"));
+
+			cached_idx = 0;
+		}
+		update_pmkid = TRUE;
+	}
+
+	if (update_pmkid == TRUE) {
+		psaved_pmk[cached_idx].Valid = TRUE;
+		COPY_MAC_ADDR(&psaved_pmk[cached_idx].BSSID, paddr);
+		NdisMoveMemory(&psaved_pmk[cached_idx].PMKID, pmkid, LEN_PMKID);
+		NdisMoveMemory(&psaved_pmk[cached_idx].PMK, pmk, pmk_len);
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
+			("%s(): add %02x:%02x:%02x:%02x:%02x:%02x cache(%d)\n",
+			__func__, PRINT_MAC(paddr), cached_idx));
+	}
+
+	if (psaved_pmk_lock)
+		NdisReleaseSpinLock(psaved_pmk_lock);
+
+
+	return cached_idx;
+}
+
+
+INT apcli_search_pmkid_cache(
+	IN	PRTMP_ADAPTER	pAd,
+	IN UCHAR *paddr,
+	IN UCHAR if_index
+#ifdef MAC_REPEATER_SUPPORT
+	, IN UINT8 cli_idx
+#endif
+	)
+
+{
+	INT	i = 0;
+	PBSSID_INFO psaved_pmk = NULL;
+	PAPCLI_STRUCT papcli_entry = NULL;
+#ifdef MAC_REPEATER_SUPPORT
+	PREPEATER_CLIENT_ENTRY preptcli_entry = NULL;
+#endif
+	VOID *psaved_pmk_lock = NULL;
+
+
+
+#ifdef MAC_REPEATER_SUPPORT
+	if (cli_idx != 0xff) {
+		preptcli_entry = &pAd->ApCfg.ApCliTab[if_index].RepeaterCli[cli_idx];
+		papcli_entry = &pAd->ApCfg.ApCliTab[if_index];
+		psaved_pmk = (PBSSID_INFO)&preptcli_entry->SavedPMK[0];
+		psaved_pmk_lock = (VOID *)&preptcli_entry->SavedPMK_lock;
+
+
+		} else
+#endif
+	{
+		papcli_entry = &pAd->ApCfg.ApCliTab[if_index];
+		psaved_pmk = (PBSSID_INFO)&papcli_entry->SavedPMK[0];
+		psaved_pmk_lock = (VOID *)&papcli_entry->SavedPMK_lock;
+
+	}
+
+	if (psaved_pmk_lock)
+		NdisAcquireSpinLock(psaved_pmk_lock);
+
+	for (i = 0; i < PMKID_NO; i++) {
+		if ((psaved_pmk[i].Valid == TRUE)
+			&& MAC_ADDR_EQUAL(&psaved_pmk[i].BSSID, paddr)) {
+			MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
+				("%s():%02x:%02x:%02x:%02x:%02x:%02x cache(%d)\n",
+				__func__, PRINT_MAC(paddr), i));
+			break;
+		}
+	}
+
+	if (psaved_pmk_lock)
+		NdisReleaseSpinLock(psaved_pmk_lock);
+
+	if (i >= PMKID_NO) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
+			("%s():  not found\n", __func__));
+		return INVALID_PMKID_IDX;
+	}
+
+	return i;
+}
+
+
+
+VOID apcli_delete_pmkid_cache(
+	IN	PRTMP_ADAPTER	pAd,
+	IN UCHAR *paddr,
+	IN UCHAR if_index
+#ifdef MAC_REPEATER_SUPPORT
+	, IN UINT8 cli_idx
+#endif
+	)
+
+{
+
+	INT cached_idx;
+	PBSSID_INFO psaved_pmk = NULL;
+	PAPCLI_STRUCT papcli_entry = NULL;
+#ifdef MAC_REPEATER_SUPPORT
+	PREPEATER_CLIENT_ENTRY preptcli_entry = NULL;
+#endif
+	VOID *psaved_pmk_lock = NULL;
+	PUINT psaved_pmk_num = NULL;
+
+
+#ifdef MAC_REPEATER_SUPPORT
+	if (cli_idx != 0xff) {
+		preptcli_entry = &pAd->ApCfg.ApCliTab[if_index].RepeaterCli[cli_idx];
+		psaved_pmk = (PBSSID_INFO)&preptcli_entry->SavedPMK[0];
+		psaved_pmk_num = &preptcli_entry->SavedPMKNum;
+		psaved_pmk_lock = (VOID *)&preptcli_entry->SavedPMK_lock;
+
+
+	} else
+#endif
+	{
+		papcli_entry = &pAd->ApCfg.ApCliTab[if_index];
+		psaved_pmk = (PBSSID_INFO)&papcli_entry->SavedPMK[0];
+		psaved_pmk_num = &papcli_entry->SavedPMKNum;
+		psaved_pmk_lock = (VOID *)&papcli_entry->SavedPMK_lock;
+
+	}
+
+
+	cached_idx = apcli_search_pmkid_cache(pAd, paddr, if_index
+#ifdef MAC_REPEATER_SUPPORT
+		, cli_idx
+#endif
+		);
+
+	if (cached_idx != INVALID_PMKID_IDX) {
+
+		if (psaved_pmk_lock)
+			NdisAcquireSpinLock(psaved_pmk_lock);
+
+		if (psaved_pmk[cached_idx].Valid == TRUE) {
+			psaved_pmk[cached_idx].Valid = FALSE;
+
+			if (*psaved_pmk_num)
+				*psaved_pmk_num = *psaved_pmk_num - 1;
+		}
+
+		if (psaved_pmk_lock)
+			NdisReleaseSpinLock(psaved_pmk_lock);
+
+
+	}
+
+}
+#endif /* APCLI_SUPPORT */

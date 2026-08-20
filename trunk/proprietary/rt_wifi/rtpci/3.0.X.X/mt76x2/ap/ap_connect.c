@@ -479,7 +479,15 @@ VOID APUpdateBeaconFrame(RTMP_ADAPTER *pAd, INT apidx)
 		(wdev->AuthMode == Ndis802_11AuthModeWPAPSK))
 		RSNIe = IE_WPA;
 	else if ((wdev->AuthMode == Ndis802_11AuthModeWPA2) || 
-		(wdev->AuthMode == Ndis802_11AuthModeWPA2PSK))
+		(wdev->AuthMode == Ndis802_11AuthModeWPA2PSK)
+#ifdef DOT11_SAE_SUPPORT
+		|| (wdev->AuthMode == Ndis802_11AuthModeWPA3PSK)
+		|| (wdev->AuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK)
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+		|| (wdev->AuthMode == Ndis802_11AuthModeOWE)
+#endif
+		)
 		RSNIe = IE_WPA2;
 #ifdef WAPI_SUPPORT
 	else if ((wdev->AuthMode == Ndis802_11AuthModeWAICERT) || 

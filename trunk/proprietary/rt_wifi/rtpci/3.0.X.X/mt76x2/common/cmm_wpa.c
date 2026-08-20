@@ -28,6 +28,26 @@
 */
 #include "rt_config.h"
 
+/** from wpa_supplicant
+ * inc_byte_array - Increment arbitrary length byte array by one
+ * @counter: Pointer to byte array
+ * @len: Length of the counter in bytes
+ *
+ * This function increments the last byte of the counter by one and continues
+ * rolling over to more significant bytes if the byte was incremented from
+ * 0xff to 0x00.
+ */
+void inc_byte_array(UCHAR *counter, int len)
+{
+	int pos = len - 1;
+	while (pos >= 0) {
+		counter[pos]++;
+		if (counter[pos] != 0)
+			break;
+		pos--;
+	}
+}
+
 /* WPA OUI*/
 UCHAR		OUI_WPA[3]				= {0x00, 0x50, 0xF2};
 UCHAR		OUI_WPA_NONE_AKM[4]		= {0x00, 0x50, 0xF2, 0x00};
@@ -49,19 +69,32 @@ UCHAR       OUI_WPA2_WEP104[4]   = {0x00, 0x0F, 0xAC, 0x05};
 UCHAR       OUI_WPA2_1X_SHA256[4]   = {0x00, 0x0F, 0xAC, 0x05};
 UCHAR       OUI_WPA2_PSK_SHA256[4]   = {0x00, 0x0F, 0xAC, 0x06};
 
-#ifdef CONFIG_HOTSPOT_R2
-UCHAR		OSEN_IE[] = {0x50,0x6f,0x9a,0x12,0x00,0x0f,0xac,0x07,0x01,0x00,0x00,0x0f,0xac,0x04,0x01,0x00,0x50,0x6f,0x9a,0x01,0x00,0x00};
-UCHAR		OSEN_IELEN = sizeof(OSEN_IE);
+#ifdef CONFIG_OWE_SUPPORT
+UCHAR OUI_WPA2_CIPHER_CCMP128[4]       = {0x00, 0x0F, 0xAC, 0x04};
+UCHAR OUI_WPA2_CIPHER_CCMP256[4]       = {0x00, 0x0F, 0xAC, 0x0A};
 #endif
+
+#ifdef DOT11_SAE_SUPPORT
+UCHAR       OUI_WPA2_AKM_SAE_SHA256[4]   = {0x00, 0x0F, 0xAC, 0x08};
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+UCHAR       OUI_WPA2_AKM_OWE[4]  = {0x00, 0x0F, 0xAC, 0x12/*d'18*/};
+#endif
+
 
 #ifdef DOT11R_FT_SUPPORT
 UCHAR		OUI_FT_8021X_AKM[4] 	= {0x00, 0x0F, 0xAC, 0x03};
 UCHAR		OUI_FT_PSK_AKM[4] 		= {0x00, 0x0F, 0xAC, 0x04};
 #endif /* DOT11R_FT_SUPPORT */
 
+#ifdef CONFIG_HOTSPOT_R2
+UCHAR		OSEN_IE[] = {0x50,0x6f,0x9a,0x12,0x00,0x0f,0xac,0x07,0x01,0x00,0x00,0x0f,0xac,0x04,0x01,0x00,0x50,0x6f,0x9a,0x01,0x00,0x00};
+UCHAR		OSEN_IELEN = sizeof(OSEN_IE);
+#endif
+
 static VOID	ConstructEapolKeyData(
 	IN	PMAC_TABLE_ENTRY	pEntry,
-	IN	UCHAR			GroupKeyWepStatus,	
+	IN	UCHAR			GroupKeyWepStatus,
 	IN	UCHAR			keyDescVer,
 	IN 	UCHAR			MsgType,
 	IN	UCHAR			DefaultKeyIdx,
@@ -192,21 +225,29 @@ VOID WpaEAPOLStartAction(
         }
 #endif /* WSC_AP_SUPPORT */
     }
-    
-    if (pEntry) 
+
+    if (pEntry)
     {
-		DBGPRINT(RT_DEBUG_TRACE, (" PortSecured(%d), WpaState(%d), AuthMode(%d), PMKID_CacheIdx(%d) \n", pEntry->PortSecured, pEntry->WpaState, pEntry->AuthMode, pEntry->PMKID_CacheIdx));
+		DBGPRINT(RT_DEBUG_TRACE, (" PortSecured(%d), WpaState(%d), AuthMode(%d), PMKID_CacheIdx(%d) \n",
+					pEntry->PortSecured, pEntry->WpaState, pEntry->AuthMode, pEntry->PMKID_CacheIdx));
 
         if ((pEntry->PortSecured == WPA_802_1X_PORT_NOT_SECURED)
 			&& (pEntry->WpaState < AS_PTKSTART)
-            && ((pEntry->AuthMode == Ndis802_11AuthModeWPAPSK) || (pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK) || ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) && (pEntry->PMKID_CacheIdx != ENTRY_NOT_FOUND))))
+		&& ((pEntry->AuthMode == Ndis802_11AuthModeWPAPSK) || (pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK)
+#ifdef DOT11_SAE_SUPPORT
+		|| (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+		|| (pEntry->AuthMode == Ndis802_11AuthModeOWE)
+#endif
+		|| ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) && (pEntry->PMKID_CacheIdx != ENTRY_NOT_FOUND))))
         {
             pEntry->PrivacyFilter = Ndis802_11PrivFilter8021xWEP;
             pEntry->WpaState = AS_INITPSK;
             pEntry->PortSecured = WPA_802_1X_PORT_NOT_SECURED;
             NdisZeroMemory(pEntry->R_Counter, sizeof(pEntry->R_Counter));
             pEntry->ReTryCounter = PEER_MSG1_RETRY_TIMER_CTR;
-            
+
             WPAStart4WayHS(pAd, pEntry, PEER_MSG1_RETRY_EXEC_INTV);
         }
     }
@@ -381,22 +422,29 @@ VOID WpaEAPOLKeyAction(
 		{
 			DBGPRINT(RT_DEBUG_ERROR, ("Key descripter version not match(TKIP) \n"));
 			break;
-		}	
+		}
 #ifdef DOT11W_PMF_SUPPORT
-		else if (CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256) && (peerKeyInfo.KeyDescVer != KEY_DESC_EXT))
-		{
-			DBGPRINT(RT_DEBUG_ERROR, ("Key descripter version not match(AES-128)\n"));
+		else if (CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256) &&
+			(peerKeyInfo.KeyDescVer != KEY_DESC_EXT
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+			&& peerKeyInfo.KeyDescVer != KEY_DESC_NOT_DEFINED
+#endif
+			)) {
+			DBGPRINT(RT_DEBUG_ERROR, ("Key descripter version not match(AES-128/NOT_DEFINED)\n"));
 		}
 #endif  /* DOT11W_PMF_SUPPORT */
 		/* The value 2 shall be used for all EAPOL-Key frames to and from a STA when */
 		/* either the pairwise or the group cipher is AES-CCMP for Key Descriptor 2 or 3.*/
-		else if ((pEntry->WepStatus == Ndis802_11AESEnable) 
+		else if ((pEntry->WepStatus == Ndis802_11AESEnable)
 				&& (peerKeyInfo.KeyDescVer != KEY_DESC_AES)
 				&& (peerKeyInfo.KeyDescVer != KEY_DESC_EXT)
 #ifdef CONFIG_HOTSPOT_R2                         
-				&& (peerKeyInfo.KeyDescVer != KEY_DESC_OSEN)
-#endif                        
-				)
+                        && (peerKeyInfo.KeyDescVer != KEY_DESC_OSEN)
+#endif
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+			&& (peerKeyInfo.KeyDescVer != KEY_DESC_NOT_DEFINED)
+#endif
+                        )
 		{
 			DBGPRINT(RT_DEBUG_ERROR, ("Key descripter version not match(AES) pEntry->WepStatus=%d, peerKeyInfo.KeyDescVer=%d\n", pEntry->WepStatus, peerKeyInfo.KeyDescVer));
 			break;
@@ -550,24 +598,37 @@ VOID WpaEAPOLKeyAction(
 						/* Get a specific WCID to record this MBSS key attribute */
 						GET_GroupKey_WCID(pAd, Wcid, apidx);
 
-						WPAInstallSharedKey(pAd, wdev->GroupKeyWepStatus, 
-										apidx, wdev->DefaultKeyId, Wcid, 
+						WPAInstallSharedKey(pAd, wdev->GroupKeyWepStatus,
+										apidx, wdev->DefaultKeyId, Wcid,
 										TRUE, mbss->GTK, LEN_TKIP_GTK);
 					}
 					else
 					{
 						DBGPRINT(RT_DEBUG_TRACE, ("REQUEST=1, ERROR= 0, update pairwise key\n"));
 
-						NdisZeroMemory(&pEntry->PairwiseKey, sizeof(CIPHER_KEY));  
+						NdisZeroMemory(&pEntry->PairwiseKey, sizeof(CIPHER_KEY));
 
 						/* clear this entry as no-security mode*/
-						AsicRemovePairwiseKeyEntry(pAd, pEntry->wcid); 
+						AsicRemovePairwiseKeyEntry(pAd, pEntry->wcid);
+
+#ifdef MT_MAC
+						if (pAd->chipCap.hif_type == HIF_MT)
+							CmdProcAddRemoveKey(pAd, 1, pEntry->func_tb_idx, 0, pEntry->wcid, PAIRWISEKEYTABLE, &pEntry->PairwiseKey, pEntry->Addr);
+#endif
 
 						pEntry->Sst = SST_ASSOC;
 						if (pEntry->AuthMode == Ndis802_11AuthModeWPA || pEntry->AuthMode == Ndis802_11AuthModeWPA2)
-							pEntry->WpaState = AS_INITPMK;  
-						else if (pEntry->AuthMode == Ndis802_11AuthModeWPAPSK || pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK)
-							pEntry->WpaState = AS_INITPSK;  
+							pEntry->WpaState = AS_INITPMK;
+						else if (pEntry->AuthMode == Ndis802_11AuthModeWPAPSK ||
+							pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK
+#ifdef DOT11_SAE_SUPPORT
+							|| (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+							|| (pEntry->AuthMode == Ndis802_11AuthModeOWE)
+#endif
+							)
+							pEntry->WpaState = AS_INITPSK;
 
 						pEntry->GTKState = REKEY_NEGOTIATING;
 						pEntry->PrivacyFilter = Ndis802_11PrivFilter8021xWEP;
@@ -578,8 +639,8 @@ VOID WpaEAPOLKeyAction(
 						WPAStart4WayHS(pAd, pEntry, PEER_MSG1_RETRY_EXEC_INTV);
 					}
 				}
-#endif /* CONFIG_AP_SUPPORT */				
-			}			            
+#endif /* CONFIG_AP_SUPPORT */
+			}
 		}
 	}while(FALSE);
 }
@@ -725,13 +786,21 @@ BOOLEAN PeerWpaMessageSanity(
 	NdisZeroMemory(digest, sizeof(digest));
 	NdisZeroMemory(KEYDATA, MAX_LEN_OF_RSNIE);
 	NdisZeroMemory((PUCHAR)&EapolKeyInfo, sizeof(EapolKeyInfo));
-	
+
 	NdisMoveMemory((PUCHAR)&EapolKeyInfo, (PUCHAR)&pMsg->KeyDesc.KeyInfo, sizeof(KEY_INFO));
 
 	*((USHORT *)&EapolKeyInfo) = cpu2le16(*((USHORT *)&EapolKeyInfo));
 
 	/* Choose WPA2 or not*/
-	if ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) || (pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK))
+	if ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) ||
+	(pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK)
+#ifdef DOT11_SAE_SUPPORT
+	|| (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	|| (pEntry->AuthMode == Ndis802_11AuthModeOWE)
+#endif
+	)
 		bWPA2 = TRUE;
 
 	/* 0. Check MsgType*/
@@ -795,27 +864,46 @@ BOOLEAN PeerWpaMessageSanity(
 		/* Record the received MIC for check later*/
 		NdisMoveMemory(rcvd_mic, pMsg->KeyDesc.KeyMic, LEN_KEY_DESC_MIC);
 		NdisZeroMemory(pMsg->KeyDesc.KeyMic, LEN_KEY_DESC_MIC);
-							
+
         if (EapolKeyInfo.KeyDescVer == KEY_DESC_TKIP)	/* TKIP*/
-        {	
+        {
             RT_HMAC_MD5(pEntry->PTK, LEN_PTK_KCK, (PUCHAR)pMsg, eapol_len, mic, MD5_DIGEST_SIZE);
         }
         else if (EapolKeyInfo.KeyDescVer == KEY_DESC_AES)	/* AES        */
-        {                        
+        {
             RT_HMAC_SHA1(pEntry->PTK, LEN_PTK_KCK, (PUCHAR)pMsg, eapol_len, digest, SHA1_DIGEST_SIZE);
             NdisMoveMemory(mic, digest, LEN_KEY_DESC_MIC);
         }
-                else if (EapolKeyInfo.KeyDescVer == KEY_DESC_EXT)	/* AES-128 */        
-                {                
+        else if (EapolKeyInfo.KeyDescVer == KEY_DESC_EXT)	/* AES-128 */
+        {
                         UINT mlen = AES_KEY128_LENGTH;
-                        AES_CMAC((PUCHAR)pMsg, eapol_len, pEntry->PTK, LEN_PTK_KCK, mic, &mlen);			
-                }        
-		else if (EapolKeyInfo.KeyDescVer == KEY_DESC_OSEN)	 /* AES-128 */
-		{
+                        AES_CMAC((PUCHAR)pMsg, eapol_len, pEntry->PTK, LEN_PTK_KCK, mic, &mlen);
+	}
+#ifdef CONFIG_OWE_SUPPORT
+		else if ((pEntry->AuthMode == Ndis802_11AuthModeOWE) &&
+			(pEntry->key_deri_alg == SEC_KEY_DERI_SHA256)) {
+			RT_HMAC_SHA256(pEntry->PTK, LEN_PTK_KEK,
+					(PUCHAR)pMsg, eapol_len, mic, LEN_KEY_DESC_MIC);
+		} else if ((pEntry->AuthMode == Ndis802_11AuthModeOWE) &&
+			(pEntry->key_deri_alg == SEC_KEY_DERI_SHA384)) {
+			RT_HMAC_SHA384(pEntry->PTK,
+					LEN_PTK_KCK_SHA384,
+					(PUCHAR)pMsg,
+					eapol_len,
+					mic,
+					LEN_KEY_DESC_MIC_SHA384);
+		}
+#endif
+		else if (EapolKeyInfo.KeyDescVer == KEY_DESC_OSEN
+#ifdef DOT11_SAE_SUPPORT
+			|| EapolKeyInfo.KeyDescVer == KEY_DESC_NOT_DEFINED
+#endif
+			) {/* AES-128 */
+
 			UINT mlen = AES_KEY128_LENGTH;
+
 			AES_CMAC((PUCHAR)pMsg, eapol_len, pEntry->PTK, LEN_PTK_KCK, mic, &mlen);
 
-#ifdef DBG
 			{
 				unsigned char *tmp = (unsigned char *)pEntry->PTK;
 				int k=0;
@@ -824,7 +912,6 @@ BOOLEAN PeerWpaMessageSanity(
 					printk("%02x", *(tmp+k));
 				printk("\n");
 			}
-#endif
 		}
         
 	
@@ -854,41 +941,44 @@ BOOLEAN PeerWpaMessageSanity(
 	/* The field in pairwise_msg_2_WPA1(WPA2) & pairwise_msg_3_WPA1 is clear.*/
 	/* The field in group_msg_1_WPA1(WPA2) & pairwise_msg_3_WPA2 is encrypted.*/
 	if (CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyDataLen) > 0)
-	{		
+	{
 		/* Decrypt this field		*/
 		if ((MsgType == EAPOL_PAIR_MSG_3 && bWPA2) || (MsgType == EAPOL_GROUP_MSG_1))
-		{					
-			if((EapolKeyInfo.KeyDescVer == KEY_DESC_EXT) || (EapolKeyInfo.KeyDescVer == KEY_DESC_AES))
-			{
+		{
+			if ((EapolKeyInfo.KeyDescVer == KEY_DESC_EXT) || (EapolKeyInfo.KeyDescVer == KEY_DESC_AES)
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+				|| (EapolKeyInfo.KeyDescVer == KEY_DESC_NOT_DEFINED)
+#endif
+			) {
 				UINT aes_unwrap_len = 0;
-				
+
 				/* AES */
-				AES_Key_Unwrap(pMsg->KeyDesc.KeyData, 
+				AES_Key_Unwrap(pMsg->KeyDesc.KeyData,
 									CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyDataLen),
-							   &pEntry->PTK[LEN_PTK_KCK], LEN_PTK_KEK, 
+							   &pEntry->PTK[LEN_PTK_KCK], LEN_PTK_KEK,
 							   KEYDATA, &aes_unwrap_len);
 				SET_UINT16_TO_ARRARY(pMsg->KeyDesc.KeyDataLen, aes_unwrap_len);
-			} 
-			else	  
+			}
+			else
 			{
-				TKIP_GTK_KEY_UNWRAP(&pEntry->PTK[LEN_PTK_KCK], 
-									pMsg->KeyDesc.KeyIv,									
-									pMsg->KeyDesc.KeyData, 
+				TKIP_GTK_KEY_UNWRAP(&pEntry->PTK[LEN_PTK_KCK],
+									pMsg->KeyDesc.KeyIv,
+									pMsg->KeyDesc.KeyData,
 									CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyDataLen),
 									KEYDATA);
-			}	
+			}
 
 			if (!bWPA2 && (MsgType == EAPOL_GROUP_MSG_1))
 				GroupKeyIndex = EapolKeyInfo.KeyIndex;
-			
+
 		}
 		else if ((MsgType == EAPOL_PAIR_MSG_2) || (MsgType == EAPOL_PAIR_MSG_3 && !bWPA2))
-		{					
-			NdisMoveMemory(KEYDATA, pMsg->KeyDesc.KeyData, CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyDataLen));			     
+		{
+			NdisMoveMemory(KEYDATA, pMsg->KeyDesc.KeyData, CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyDataLen));
 		}
 		else
 		{
-			
+
 			goto LabelOK;
 		}
 
@@ -930,36 +1020,28 @@ LabelErr:
     ==========================================================================
     Description:
         This is a function to initilize 4-way handshake
-        
+
     Return:
-         
+
     ==========================================================================
 */
 VOID WPAStart4WayHS(
-    IN PRTMP_ADAPTER    pAd, 
+    IN PRTMP_ADAPTER    pAd,
     IN MAC_TABLE_ENTRY  *pEntry,
-    IN ULONG			TimeInterval) 
+    IN ULONG			TimeInterval)
 {
     UCHAR           Header802_3[14];
 	UCHAR   		*mpool;
     PEAPOL_PACKET	pEapolFrame;
 	PUINT8			pBssid = NULL;
 	UCHAR			group_cipher = Ndis802_11WEPDisabled;
+	//struct wifi_dev *wdev;
 #ifdef CONFIG_AP_SUPPORT
 	MULTISSID_STRUCT *pMbss;
 #endif /* CONFIG_AP_SUPPORT */
-
-#ifdef CONFIG_STA_SUPPORT
-#ifdef ADHOC_WPA2PSK_SUPPORT
-	IF_DEV_CONFIG_OPMODE_ON_STA(pAd)
-	{			
-        if (ADHOC_ON(pAd)) {
-            Adhoc_WpaStart4WayHS(pAd, pEntry, TimeInterval);
-            return;
-        }
-    }        
-#endif /* ADHOC_WPA2PSK_SUPPORT */
-#endif /* CONFIG_STA_SUPPORT */  
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+	UINT8 pmk_len;
+#endif
 
 	DBGPRINT(RT_DEBUG_TRACE, ("===> WPAStart4WayHS\n"));
 
@@ -1048,7 +1130,14 @@ VOID WPAStart4WayHS(
 
 #ifdef CONFIG_AP_SUPPORT
 	/* If PMKID match in WPA2-enterprise mode, fill PMKID into Key data field and update PMK here	*/
-	if ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) && (pEntry->PMKID_CacheIdx != ENTRY_NOT_FOUND))
+	if ((pEntry->AuthMode == Ndis802_11AuthModeWPA2
+#ifdef DOT11_SAE_SUPPORT
+		|| pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+		|| pEntry->AuthMode == Ndis802_11AuthModeOWE
+#endif
+		) && (pEntry->PMKID_CacheIdx != ENTRY_NOT_FOUND))
 	{
 			/* Fill in value for KDE */
 		pEapolFrame->KeyDesc.KeyData[0] = 0xDD;
@@ -1058,15 +1147,31 @@ VOID WPAStart4WayHS(
 		pEapolFrame->KeyDesc.KeyData[5] = 0x04;
 
 		NdisMoveMemory(&pEapolFrame->KeyDesc.KeyData[6], &pMbss->PMKIDCache.BSSIDInfo[pEntry->PMKID_CacheIdx].PMKID, LEN_PMKID);
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+		pmk_len = LEN_PMK;
+#ifdef CONFIG_OWE_SUPPORT
+		if (pEntry->key_deri_alg == SEC_KEY_DERI_SHA384)
+			pmk_len = LEN_PMK_SHA384;
+#endif
+		NdisMoveMemory(&pEntry->PMK, &pMbss->PMKIDCache.BSSIDInfo[pEntry->PMKID_CacheIdx].PMK, pmk_len);
+#else
 		NdisMoveMemory(&pMbss->PMK, &pMbss->PMKIDCache.BSSIDInfo[pEntry->PMKID_CacheIdx].PMK, PMK_LEN);
-
+#endif
 		pEapolFrame->KeyDesc.KeyData[1] = 0x14;/* 4+LEN_PMKID*/
-		INC_UINT16_TO_ARRARY(pEapolFrame->KeyDesc.KeyDataLen, 6 + LEN_PMKID);    			
+		INC_UINT16_TO_ARRARY(pEapolFrame->KeyDesc.KeyDataLen, 6 + LEN_PMKID);
 		INC_UINT16_TO_ARRARY(pEapolFrame->Body_Len, 6 + LEN_PMKID);
 	}
 #ifdef DOT11W_PMF_SUPPORT
-        else if (pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK)
-        {    
+	else if ((NULL
+#ifdef DOT11_SAE_SUPPORT
+		|| pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+		|| pEntry->AuthMode == Ndis802_11AuthModeOWE
+#endif
+		)
+					&& (CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_PMF_CAPABLE)))
+        {
                 UCHAR digest[80], PMK_key[20];
                 PKEY_DESCRIPTER  pKeyDesc = &pEapolFrame->KeyDesc;
 
@@ -1079,33 +1184,40 @@ VOID WPAStart4WayHS(
                 NdisMoveMemory(&PMK_key[0], "PMK Name", 8);
                 NdisMoveMemory(&PMK_key[8], pMbss->wdev.bssid, MAC_ADDR_LEN);
                 NdisMoveMemory(&PMK_key[14], pEntry->Addr, MAC_ADDR_LEN);
-                if (CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256))
-                {
-                        DBGPRINT(RT_DEBUG_TRACE, ("[PMF]%s: send Msg1 of 4-way using SHA256\n", __FUNCTION__));        
-                        RT_HMAC_SHA256(pMbss->PMK, PMK_LEN, PMK_key, 20, digest, LEN_PMKID);
-                }
-                else {
-                        DBGPRINT(RT_DEBUG_TRACE, ("[PMF]%s: send Msg1 of 4-way using SHA1\n", __FUNCTION__));
-                        RT_HMAC_SHA1(pMbss->PMK, PMK_LEN, PMK_key, 20, digest, LEN_PMKID);
-                }
+#ifdef DOT11_SAE_SUPPORT
+		if (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK) {
+			MTWF_LOG(DBG_CAT_SEC, CATSEC_SAE, DBG_LVL_TRACE, ("%s:[SAE]pmkid not found\n", __func__));
+			if (!sae_get_pmk_cache(&pAd->SaeCfg, pMbss->wdev.bssid, pEntry->Addr, digest, NULL)) {
+				MTWF_LOG(DBG_CAT_SEC, CATSEC_SAE, DBG_LVL_ERROR, ("%s: derive pmkid fail\n", __func__));
+				return;
+			}
+		}
+#endif
 
+#ifdef CONFIG_OWE_SUPPORT
+		if (pEntry->AuthMode == Ndis802_11AuthModeOWE) {
+			OWE_INFO *owe = &pEntry->owe;
+		NdisMoveMemory(&pKeyDesc->KeyData[6], owe->pmkid, LEN_PMKID);
+		} else
+#endif /*CONFIG_OWE_SUPPORT*/
                 NdisMoveMemory(&pKeyDesc->KeyData[6], digest, LEN_PMKID);
+
                 pKeyDesc->KeyData[1] = 0x14;// 4+LEN_PMKID
-                INC_UINT16_TO_ARRARY(pKeyDesc->KeyDataLen, 6 + LEN_PMKID);    			
+                INC_UINT16_TO_ARRARY(pKeyDesc->KeyDataLen, 6 + LEN_PMKID);
                 INC_UINT16_TO_ARRARY(pEapolFrame->Body_Len, 6 + LEN_PMKID);
 	}
-#endif /* DOT11W_PMF_SUPPORT */        
+#endif /* DOT11W_PMF_SUPPORT */
 #endif /* CONFIG_AP_SUPPORT */
-		
+
 	/* Make outgoing frame*/
-    MAKE_802_3_HEADER(Header802_3, pEntry->Addr, pBssid, EAPOL);            
-    RTMPToWirelessSta(pAd, pEntry, Header802_3, 
-					  LENGTH_802_3, (PUCHAR)pEapolFrame, 
-					  CONV_ARRARY_TO_UINT16(pEapolFrame->Body_Len) + 4, 
+    MAKE_802_3_HEADER(Header802_3, pEntry->Addr, pBssid, EAPOL);
+    RTMPToWirelessSta(pAd, pEntry, Header802_3,
+					  LENGTH_802_3, (PUCHAR)pEapolFrame,
+					  CONV_ARRARY_TO_UINT16(pEapolFrame->Body_Len) + 4,
 					  (pEntry->PortSecured == WPA_802_1X_PORT_SECURED) ? FALSE : TRUE);
 
 	/* Trigger Retry Timer*/
-    RTMPModTimer(&pEntry->RetryTimer, TimeInterval);		
+    RTMPModTimer(&pEntry->RetryTimer, TimeInterval);
 
 	/* Update State*/
 	pEntry->WpaState = AS_PTKSTART;
@@ -1153,15 +1265,28 @@ VOID PeerPairMsg1Action(
 	USHORT ifIndex = (USHORT)(Elem->Priv);
 	UCHAR CliIdx = 0xFF;
 #endif /* MAC_REPEATER_SUPPORT */
-	   
+	unsigned char hdr_len = LENGTH_802_11;
+#ifdef A4_CONN
+	PHEADER_802_11 pHeader;
+#endif
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT) || \
+	(defined(DOT11R_FT_SUPPORT) && defined(CONFIG_STA_SUPPORT))
+	UINT8 ptk_len = LEN_AES_PTK;
+#endif
 	DBGPRINT(RT_DEBUG_TRACE, ("===> PeerPairMsg1Action \n"));
 
 	if ((!pEntry) || (!IS_ENTRY_CLIENT(pEntry) && !IS_ENTRY_APCLI(pEntry)))
 		return;
 
-    if (Elem->MsgLen < (LENGTH_802_11 + LENGTH_802_1_H + LENGTH_EAPOL_H + MIN_LEN_OF_EAPOL_KEY_MSG))
+#ifdef A4_CONN
+	pHeader = (PHEADER_802_11)Elem->Msg;
+	if (pHeader->FC.FrDs == 1 && pHeader->FC.ToDs == 1)
+		hdr_len = LENGTH_802_11_WITH_ADDR4;
+#endif
+
+	if (Elem->MsgLen < (hdr_len + LENGTH_802_1_H + LENGTH_EAPOL_H + MIN_LEN_OF_EAPOL_KEY_MSG))
         return;
-	
+
 #ifdef CONFIG_AP_SUPPORT
 	IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
 	{
@@ -1185,107 +1310,142 @@ VOID PeerPairMsg1Action(
 			else
 #endif /* MAC_REPEATER_SUPPORT */
 			pCurrentAddr = pAd->ApCfg.ApCliTab[IfIndex].wdev.if_addr;
-			pmk_ptr = pAd->ApCfg.ApCliTab[IfIndex].PMK;
+
+
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+			if (is_pmkid_cache_in_entry(pEntry)) {
+
+#ifdef APCLI_OWE_SUPPORT
+				if (pEntry->AuthMode == Ndis802_11AuthModeOWE
+					&& pEntry->key_deri_alg == SEC_KEY_DERI_SHA256) {
+					if (pEntry->owe.last_try_group == pEntry->owe.curr_group)
+						NdisMoveMemory(pEntry->PMK, pEntry->pmk_cache, LEN_PMK);
+					else {
+						MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+							("===> %s:PMK Cache not valid as owe group changed from %d to %d\n",
+							__func__, pEntry->owe.last_try_group,
+							pEntry->owe.curr_group));
+					return;
+					}
+				} else if (pEntry->AuthMode == Ndis802_11AuthModeOWE
+					&& pEntry->key_deri_alg == SEC_KEY_DERI_SHA384) {
+					if (pEntry->owe.last_try_group == pEntry->owe.curr_group)
+						NdisMoveMemory(pEntry->PMK, pEntry->pmk_cache, LEN_PMK_SHA384);
+					else {
+						MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+							("===> %s:PMK Cache not valid as owe group changed from %d to %d\n",
+							__func__, pEntry->owe.last_try_group,
+							pEntry->owe.curr_group));
+					return;
+					}
+				} else
+#endif /* APCLI_OWE_SUPPORT */
+				{
+					NdisMoveMemory(pEntry->PMK, pEntry->pmk_cache, LEN_PMK);
+				}
+			}
+#endif
+#ifdef APCLI_OWE_SUPPORT
+			else if (pEntry->need_process_ecdh_ie == TRUE) {
+				process_ecdh_element(pAd,
+							pEntry,
+							(EXT_ECDH_PARAMETER_IE *)&pEntry->ecdh_ie,
+							pEntry->ecdh_ie.length,
+							SUBTYPE_ASSOC_RSP, FALSE);
+			}
+#endif
+
+
+
+#ifdef APCLI_OWE_SUPPORT
+			if (pEntry->AuthMode == Ndis802_11AuthModeOWE
+					&& pEntry->key_deri_alg == SEC_KEY_DERI_SHA384)
+				ptk_len = LEN_OWE_PTK_SHA384;
+#endif
+
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+			if (pEntry->AuthMode == Ndis802_11AuthModeOWE
+				|| pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+				pmk_ptr = pEntry->PMK;
+			else
+#endif
+				pmk_ptr = pAd->ApCfg.ApCliTab[IfIndex].PMK;
+
 			group_cipher = pAd->ApCfg.ApCliTab[IfIndex].GroupCipher;
 			rsnie_ptr = pAd->ApCfg.ApCliTab[IfIndex].RSN_IE;
 			rsnie_len = pAd->ApCfg.ApCliTab[IfIndex].RSNIE_Len;
 		}
-#endif /* APCLI_SUPPORT */			
+#endif /* APCLI_SUPPORT */
 	}
 #endif /* CONFIG_AP_SUPPORT */
-#ifdef CONFIG_STA_SUPPORT
-	IF_DEV_CONFIG_OPMODE_ON_STA(pAd)
-	{				
-		{
-		pCurrentAddr = pAd->CurrentAddress;
-		pmk_ptr = pAd->StaCfg.PMK;
-		group_cipher = pAd->StaCfg.GroupCipher;
-		rsnie_ptr = pAd->StaCfg.RSN_IE;
-		rsnie_len = pAd->StaCfg.RSNIE_Len;
-	}
-	}
-#endif /* CONFIG_STA_SUPPORT */
 
 	if (pCurrentAddr == NULL)
 		return;
 
 	/* Store the received frame*/
-	pMsg1 = (PEAPOL_PACKET) &Elem->Msg[LENGTH_802_11 + LENGTH_802_1_H];
-	MsgLen = Elem->MsgLen - LENGTH_802_11 - LENGTH_802_1_H;
-	
+	pMsg1 = (PEAPOL_PACKET)&Elem->Msg[hdr_len + LENGTH_802_1_H];
+	MsgLen = Elem->MsgLen - hdr_len - LENGTH_802_1_H;
+
 	/* Sanity Check peer Pairwise message 1 - Replay Counter*/
 	if (PeerWpaMessageSanity(pAd, pMsg1, MsgLen, EAPOL_PAIR_MSG_1, pEntry) == FALSE)
 		return;
-	
+
 	/* Store Replay counter, it will use to verify message 3 and construct message 2*/
-	NdisMoveMemory(pEntry->R_Counter, pMsg1->KeyDesc.ReplayCounter, LEN_KEY_DESC_REPLAY);		
+	NdisMoveMemory(pEntry->R_Counter, pMsg1->KeyDesc.ReplayCounter, LEN_KEY_DESC_REPLAY);
 
 	/* Store ANonce*/
 	NdisMoveMemory(pEntry->ANonce, pMsg1->KeyDesc.KeyNonce, LEN_KEY_DESC_NONCE);
-		
+
 	/* Generate random SNonce*/
 	GenRandom(pAd, (UCHAR *)pCurrentAddr, pEntry->SNonce);
 	pEntry->AllowInsPTK = TRUE;
-	pEntry->LastGroupKeyId = 0;
 	pEntry->AllowUpdateRSC = FALSE;
+	pEntry->LastGroupKeyId = 0;
 	NdisZeroMemory(pEntry->LastGTK, MAX_LEN_GTK);
 
-#ifdef DOT11R_FT_SUPPORT	
+#ifdef DOT11R_FT_SUPPORT
 	if (IS_FT_RSN_STA(pEntry))
 	{
-#ifdef CONFIG_STA_SUPPORT
-		IF_DEV_CONFIG_OPMODE_ON_STA(pAd)
-		{	
-			UINT8				ptk_len;
-		
-			FT_DerivePMKR0(pmk_ptr, 
-							LEN_PMK, 
-							 (PUINT8)pAd->CommonCfg.Ssid, 
-							 pAd->CommonCfg.SsidLen, 
-							 pAd->StaCfg.Dot11RCommInfo.MdIeInfo.MdId, 	
-							 pAd->StaCfg.Dot11RCommInfo.R0khId,				
-							 pAd->StaCfg.Dot11RCommInfo.R0khIdLen,			
-							 pCurrentAddr, 
-							 pAd->StaCfg.Dot11RCommInfo.PMKR0, 
-							 pAd->StaCfg.Dot11RCommInfo.PMKR0Name);
-
-			FT_DerivePMKR1(pAd->StaCfg.Dot11RCommInfo.PMKR0, 
-							 pAd->StaCfg.Dot11RCommInfo.PMKR0Name, 
-							 pEntry->Addr, 
-							 pCurrentAddr, 
-							 pEntry->FT_PMK_R1, 
-							 pEntry->FT_PMK_R1_NAME);
-
-			if (pEntry->WepStatus == Ndis802_11TKIPEnable)
-				ptk_len = 32+32;
-			else
-				ptk_len = 32+16;
-
-			FT_DerivePTK(pEntry->FT_PMK_R1, 
-						   pEntry->FT_PMK_R1_NAME, 
-						   pEntry->ANonce, 
-						   pEntry->SNonce, 
-						   pAd->CommonCfg.Bssid, 
-						   pCurrentAddr, 
-						   ptk_len, 					
-						   pEntry->PTK, 
-						   pEntry->PTK_NAME);
-			
-		}
-#endif /* CONFIG_STA_SUPPORT */
 	}
-	else		
+	else
 #endif /* DOT11R_FT_SUPPORT */
+
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+
+	if (pEntry->AuthMode == Ndis802_11AuthModeOWE) {
+		PMF_DerivePTK(pAd,
+						(UCHAR *)pmk_ptr,
+						pEntry->ANonce,
+						pEntry->Addr,
+						pEntry->SNonce,
+						pCurrentAddr,
+						PTK,
+						ptk_len);
+		NdisMoveMemory(pEntry->PTK, PTK, ptk_len);
+		hex_dump("PTK", PTK, ptk_len);
+	} else if (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK) {
+		PMF_DerivePTK(pAd,
+						(UCHAR *)pmk_ptr,
+						pEntry->ANonce,
+						pEntry->Addr,
+						pEntry->SNonce,
+						pCurrentAddr,
+						PTK,
+						LEN_AES_PTK);
+		NdisMoveMemory(pEntry->PTK, PTK, LEN_AES_PTK);
+	} else
+#endif
+
 #ifdef DOT11W_PMF_SUPPORT
         if ((CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256)))
         {
 		PMF_DerivePTK(pAd,
-                        (UCHAR *)pmk_ptr,  
-                        pEntry->ANonce, 
-                        pEntry->Addr, 
+                        (UCHAR *)pmk_ptr,
+                        pEntry->ANonce,
+                        pEntry->Addr,
                         pEntry->SNonce,
-                        pCurrentAddr, 
-                        PTK, 
+                        pCurrentAddr,
+                        PTK,
                         LEN_AES_PTK);   /* Must is 48 bytes */
 
                 NdisMoveMemory(pEntry->PTK, PTK, LEN_AES_PTK);
@@ -1378,13 +1538,28 @@ VOID PeerPairMsg2Action(
 #ifdef CONFIG_AP_SUPPORT
 	UCHAR				apidx = 0;
 #endif /* CONFIG_AP_SUPPORT */
+#ifdef CONFIG_OWE_SUPPORT
+	UINT8 len_ptk = LEN_AES_PTK;
+#endif
+	unsigned char hdr_len = LENGTH_802_11;
+#ifdef A4_CONN
+	PHEADER_802_11 pHeader;
+#endif
 
     DBGPRINT(RT_DEBUG_TRACE, ("===> PeerPairMsg2Action \n"));
 
     if ((!pEntry) || !IS_ENTRY_CLIENT(pEntry))
         return;
-        
-    if (Elem->MsgLen < (LENGTH_802_11 + LENGTH_802_1_H + LENGTH_EAPOL_H + MIN_LEN_OF_EAPOL_KEY_MSG))
+
+#ifdef A4_CONN
+	/* pointer to 802.11 header*/
+		pHeader = (PHEADER_802_11)Elem->Msg;
+
+	if (pHeader->FC.FrDs == 1 && pHeader->FC.ToDs == 1)
+		hdr_len = LENGTH_802_11_WITH_ADDR4;
+#endif
+
+	if (Elem->MsgLen < (hdr_len + LENGTH_802_1_H + LENGTH_EAPOL_H + MIN_LEN_OF_EAPOL_KEY_MSG))
         return;
 
     /* check Entry in valid State*/
@@ -1395,14 +1570,22 @@ VOID PeerPairMsg2Action(
 	IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
 	{
 		struct wifi_dev *wdev;
-		if (pEntry->apidx >= pAd->ApCfg.BssidNum)
+		if (pEntry->func_tb_idx >= pAd->ApCfg.BssidNum)
 			return;
 		else
-			apidx = pEntry->apidx;
+			apidx = pEntry->func_tb_idx;
 
 		wdev = &pAd->ApCfg.MBSSID[apidx].wdev;
 		pBssid = wdev->bssid;
+
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+		if ( (pEntry->AuthMode == Ndis802_11AuthModeOWE) || (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK) )
+			pmk_ptr = pEntry->PMK;
+		else
+			pmk_ptr = pAd->ApCfg.MBSSID[apidx].PMK;
+#else
 		pmk_ptr = pAd->ApCfg.MBSSID[apidx].PMK;
+#endif
 		gtk_ptr = pAd->ApCfg.MBSSID[apidx].GTK;
 		group_cipher = wdev->GroupKeyWepStatus;
 		default_key = wdev->DefaultKeyId;
@@ -1426,54 +1609,61 @@ VOID PeerPairMsg2Action(
 			else
 			{
 #ifdef CONFIG_HOTSPOT_R2            	
-				if (pAd->ApCfg.MBSSID[apidx].HotSpotCtrl.bASANEnable == 1)
-				{
-					printk("choose OSEN\n");
+            	if (pAd->ApCfg.MBSSID[apidx].HotSpotCtrl.bASANEnable == 1)
+            	{
+            		printk("choose OSEN\n");
 					rsnie_len = OSEN_IELEN;
-					rsnie_ptr = OSEN_IE;					
-				}
-				else
+					rsnie_ptr = OSEN_IE;            		
+            	}
+            	else
 #endif
-				{					
-				rsnie_len = pAd->ApCfg.MBSSID[apidx].RSNIE_Len[0];
-				rsnie_ptr = &pAd->ApCfg.MBSSID[apidx].RSN_IE[0][0];
-			}
-				
+				{            		
+					rsnie_len = pAd->ApCfg.MBSSID[apidx].RSNIE_Len[0];
+					rsnie_ptr = &pAd->ApCfg.MBSSID[apidx].RSN_IE[0][0];
+				}
 			}
 		}
 	}
 #endif /* CONFIG_AP_SUPPORT */
-	
+
+
+    /* pointer to 802.11 header*/
+	//pHeader = (PHEADER_802_11)Elem->Msg;
+
 	/* skip 802.11_header(24-byte) and LLC_header(8) */
-	pMsg2 = (PEAPOL_PACKET)&Elem->Msg[LENGTH_802_11 + LENGTH_802_1_H];       
-	MsgLen = Elem->MsgLen - LENGTH_802_11 - LENGTH_802_1_H;
+	pMsg2 = (PEAPOL_PACKET)&Elem->Msg[hdr_len + LENGTH_802_1_H];
+	MsgLen = Elem->MsgLen - hdr_len - LENGTH_802_1_H;
 
 	/* Store SNonce*/
 	NdisMoveMemory(pEntry->SNonce, pMsg2->KeyDesc.KeyNonce, LEN_KEY_DESC_NONCE);
 
-#ifdef DOT11R_FT_SUPPORT	
+#ifdef CONFIG_OWE_SUPPORT
+	if ((pEntry->AuthMode == Ndis802_11AuthModeOWE) && (pEntry->key_deri_alg == SEC_KEY_DERI_SHA384))
+		len_ptk = LEN_OWE_PTK_SHA384;
+#endif
+#ifdef DOT11R_FT_SUPPORT
 	if (IS_FT_RSN_STA(pEntry))
 	{
 #ifdef CONFIG_AP_SUPPORT
 		IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
-		{	
+		{
 			UINT8		ptk_len;
-		
-			FT_DerivePMKR0(pmk_ptr, LEN_PMK, 
-							 (PUINT8)pAd->ApCfg.MBSSID[apidx].Ssid, 
-							 pAd->ApCfg.MBSSID[apidx].SsidLen, 
-							 pAd->ApCfg.MBSSID[apidx].FtCfg.FtMdId, 		
-							 pAd->ApCfg.MBSSID[apidx].FtCfg.FtR0khId, 		
-							 pAd->ApCfg.MBSSID[apidx].FtCfg.FtR0khIdLen, 	
-							 pEntry->Addr, 	
-							 pEntry->FT_PMK_R0, 
+
+			FT_DerivePMKR0(pmk_ptr, LEN_PMK,
+							 (PUINT8)pAd->ApCfg.MBSSID[apidx].Ssid,
+							 pAd->ApCfg.MBSSID[apidx].SsidLen,
+							 pAd->ApCfg.MBSSID[apidx].FtCfg.FtMdId,
+							 pAd->ApCfg.MBSSID[apidx].FtCfg.FtR0khId,
+							 pAd->ApCfg.MBSSID[apidx].FtCfg.FtR0khIdLen,
+							 pEntry->Addr,
+							 pEntry->FT_PMK_R0,
 							 pEntry->FT_PMK_R0_NAME);
 
-			FT_DerivePMKR1(pEntry->FT_PMK_R0, 
-							 pEntry->FT_PMK_R0_NAME, 
-							 pAd->ApCfg.MBSSID[apidx].wdev.bssid, 	/* R1KHID*/
+			FT_DerivePMKR1(pEntry->FT_PMK_R0,
+							 pEntry->FT_PMK_R0_NAME,
+							 pBssid, 	/* R1KHID*/
 							 pEntry->Addr, 					/* S1KHID*/
-							 pEntry->FT_PMK_R1, 
+							 pEntry->FT_PMK_R1,
 							 pEntry->FT_PMK_R1_NAME);
 
 			if (pEntry->WepStatus == Ndis802_11TKIPEnable)
@@ -1481,31 +1671,62 @@ VOID PeerPairMsg2Action(
 			else
 				ptk_len = 32+16;
 
-			FT_DerivePTK(pEntry->FT_PMK_R1, 
-						   pEntry->FT_PMK_R1_NAME, 
-						   pEntry->ANonce, 
-						   pEntry->SNonce, 
-						   pAd->ApCfg.MBSSID[apidx].wdev.bssid, 				/* Bssid*/
+			FT_DerivePTK(pEntry->FT_PMK_R1,
+						   pEntry->FT_PMK_R1_NAME,
+						   pEntry->ANonce,
+						   pEntry->SNonce,
+						   pBssid, 				/* Bssid*/
 						   pEntry->Addr, 								/* sta mac*/
-						   ptk_len,					 
-						   pEntry->PTK, 
+						   ptk_len,
+						   pEntry->PTK,
 						   pEntry->PTK_NAME);
 
 		}
 #endif /* CONFIG_AP_SUPPORT */
 	}
-	else		
+	else
 #endif /* DOT11R_FT_SUPPORT */
+#ifdef DOT11_SAE_SUPPORT
+	if (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK) {
+		PMF_DerivePTK(pAd,
+			(UCHAR *)pmk_ptr,
+			pEntry->ANonce,
+			(UCHAR *)pBssid,
+			pEntry->SNonce,
+			pEntry->Addr,
+			PTK,
+			LEN_AES_PTK);
+
+			NdisMoveMemory(pEntry->PTK, PTK, LEN_AES_PTK);
+			hex_dump("PTK", PTK, LEN_AES_PTK);
+	} else
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	if (pEntry->AuthMode == Ndis802_11AuthModeOWE) {
+		PMF_DerivePTK(pAd,
+			(UCHAR *)pmk_ptr,
+			pEntry->ANonce,
+			(UCHAR *)pBssid,
+			pEntry->SNonce,
+			pEntry->Addr,
+			PTK,
+			len_ptk);
+
+		NdisMoveMemory(pEntry->PTK, PTK, LEN_AES_PTK);
+		hex_dump("OWE PTK", PTK, LEN_AES_PTK);
+	} else
+#endif
+
 #ifdef DOT11W_PMF_SUPPORT
         if ((CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256)))
         {
 		PMF_DerivePTK(pAd,
-                        (UCHAR *)pmk_ptr,  
-                        pEntry->ANonce, 
-                        (UCHAR *)pBssid, 
+                        (UCHAR *)pmk_ptr,
+                        pEntry->ANonce,
+                        (UCHAR *)pBssid,
                         pEntry->SNonce,
-                        pEntry->Addr, 
-                        PTK, 
+                        pEntry->Addr,
+                        PTK,
                         LEN_AES_PTK);   /* Must is 48 bytes */
 
                 NdisMoveMemory(pEntry->PTK, PTK, LEN_AES_PTK);
@@ -1750,33 +1971,35 @@ VOID WPAPairMsg3Retry(
 	os_free_mem(NULL, mpool);
 
 }
+
 /*
 	========================================================================
-	
+
 	Routine Description:
-		Process Pairwise key Msg 3 of 4-way handshaking and send Msg 4 
+		Process Pairwise key Msg 3 of 4-way handshaking and send Msg 4
 
 	Arguments:
 		pAd	Pointer	to our adapter
 		Elem		Message body
-		
+
 	Return Value:
 		None
-		
+
 	Note:
-		
+
 	========================================================================
 */
 VOID PeerPairMsg3Action(
-    IN PRTMP_ADAPTER    pAd, 
+    IN PRTMP_ADAPTER    pAd,
     IN MAC_TABLE_ENTRY  *pEntry,
-    IN MLME_QUEUE_ELEM  *Elem) 
+    IN MLME_QUEUE_ELEM  *Elem)
 {
+	//PHEADER_802_11		pHeader;
 	UCHAR               Header802_3[14];
 	UCHAR				*mpool;
 	PEAPOL_PACKET		pEapolFrame;
 	PEAPOL_PACKET		pMsg3;
-	UINT            	MsgLen;				
+	UINT            	MsgLen;
 	PUINT8				pCurrentAddr = NULL;
 	UCHAR				group_cipher = Ndis802_11WEPDisabled;
 #ifdef MAC_REPEATER_SUPPORT
@@ -1785,13 +2008,36 @@ VOID PeerPairMsg3Action(
 #endif /* MAC_REPEATER_SUPPORT */
 	UCHAR idx = 0;
 	BOOLEAN bWPA2 = FALSE;
+#if (defined(MAP_SUPPORT) && defined(WAPP_SUPPORT)) || defined(MWDS)
+	PAPCLI_STRUCT pApCliEntry;
+#endif
+	unsigned char hdr_len = LENGTH_802_11;
+#ifdef A4_CONN
+	PHEADER_802_11 pHeader;
+#endif
+	/* Choose WPA2 or not*/
+	if ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) ||
+		(pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK)
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		|| (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+		|| (pEntry->AuthMode == Ndis802_11AuthModeOWE)
+#endif
+		)
+		bWPA2 = TRUE;
 
 	DBGPRINT(RT_DEBUG_TRACE, ("===> PeerPairMsg3Action \n"));
-	
+
 	if ((!pEntry) || (!IS_ENTRY_CLIENT(pEntry) && !IS_ENTRY_APCLI(pEntry)))
 		return;
 
-    if (Elem->MsgLen < (LENGTH_802_11 + LENGTH_802_1_H + LENGTH_EAPOL_H + MIN_LEN_OF_EAPOL_KEY_MSG))
+#ifdef A4_CONN
+	pHeader = (PHEADER_802_11) Elem->Msg;
+
+	if (pHeader->FC.FrDs == 1 && pHeader->FC.ToDs == 1)
+		hdr_len = LENGTH_802_11_WITH_ADDR4;
+#endif
+
+	if (Elem->MsgLen < (hdr_len + LENGTH_802_1_H + LENGTH_EAPOL_H + MIN_LEN_OF_EAPOL_KEY_MSG))
 		return;
 
 #ifdef CONFIG_AP_SUPPORT
@@ -1890,44 +2136,37 @@ VOID PeerPairMsg3Action(
 					  pEapolFrame);
 
 	/* Update WpaState*/
-	pEntry->WpaState = AS_PTKINITDONE;	 	
+	pEntry->WpaState = AS_PTKINITDONE;
 	/* Update pairwise key		*/
 #ifdef CONFIG_AP_SUPPORT
 	IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
 	{
 #ifdef APCLI_SUPPORT
 		if (IS_ENTRY_APCLI(pEntry)) {
-			if(pEntry->AllowInsPTK == TRUE) {
-				APCliInstallPairwiseKey(pAd, pEntry);
-				pEntry->AllowInsPTK = FALSE;
-				pEntry->AllowUpdateRSC = TRUE;
+		if(pEntry->AllowInsPTK == TRUE) {
+		 	APCliInstallPairwiseKey(pAd, pEntry);
+			pEntry->AllowInsPTK = FALSE;
+			pEntry->AllowUpdateRSC = TRUE;
 			} else {
-				DBGPRINT(RT_DEBUG_ERROR, ("!!!%s : the M3 reinstall attack, skip install key\n",
-						__func__));
+			DBGPRINT(RT_DEBUG_ERROR, ("!!!%s : the M3 reinstall attack, skip install key\n",
+											__func__));
 			}
 		}
 #endif /* APCLI_SUPPORT */
 	}
 #endif /* CONFIG_AP_SUPPORT */
-#ifdef CONFIG_STA_SUPPORT
-	IF_DEV_CONFIG_OPMODE_ON_STA(pAd)
-	{
-		{
-		NdisMoveMemory(pAd->StaCfg.PTK, pEntry->PTK, LEN_PTK);
-		WPAInstallPairwiseKey(pAd, 
-							  BSS0, 
-							  pEntry, 
-							  FALSE);
-			}
-	}
-#endif /* CONFIG_STA_SUPPORT */
 
 	/* open 802.1x port control and privacy filter*/
-	if (pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK || 
-		pEntry->AuthMode == Ndis802_11AuthModeWPA2)
+	if (pEntry && (pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK ||
+		pEntry->AuthMode == Ndis802_11AuthModeWPA2
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		|| pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK
+		|| pEntry->AuthMode == Ndis802_11AuthModeOWE
+#endif
+		))
 	{
 		pEntry->PortSecured = WPA_802_1X_PORT_SECURED;
-		pEntry->PrivacyFilter = Ndis802_11PrivFilterAcceptAll;	
+		pEntry->PrivacyFilter = Ndis802_11PrivFilterAcceptAll;
 #ifdef MAC_REPEATER_SUPPORT
 		if (CliIdx != 0xFF)
 		{
@@ -1951,90 +2190,120 @@ VOID PeerPairMsg3Action(
 				pAd->ApCfg.ApCliAutoConnectRunning = FALSE;
 			}
 #endif /* APCLI_AUTO_CONNECT_SUPPORT */
-
+#if (defined(MAP_SUPPORT) && defined(WAPP_SUPPORT)) || defined(MWDS)
+			pApCliEntry = &pAd->ApCfg.ApCliTab[pEntry->func_tb_idx];
+#endif
+#if defined(MAP_SUPPORT) && defined(WAPP_SUPPORT)
+			if (pEntry->PortSecured == WPA_802_1X_PORT_SECURED)/*For security AES case*/
+				wapp_send_apcli_association_change(WAPP_APCLI_ASSOCIATED, pAd, pApCliEntry);
+#endif /*WAPP_SUPPORT*/
+#if defined(MWDS) || defined(MAP_SUPPORT)
+			if (pEntry && (pEntry->func_tb_idx < MAX_APCLI_NUM) && tr_entry) {
+				if (pEntry->PortSecured == WPA_802_1X_PORT_SECURED) {
 #ifdef MWDS
-		if(pEntry &&
-		   IS_ENTRY_APCLI(pEntry) &&
-		   (pEntry->wdev_idx < MAX_APCLI_NUM))
-		{
-			if(pAd->ApCfg.ApCliTab[pEntry->wdev_idx].MlmeAux.bSupportMWDS && 
-		  		pAd->ApCfg.ApCliTab[pEntry->wdev_idx].bSupportMWDS)
-			{
-				pAd->ApCfg.ApCliTab[pEntry->wdev_idx].bEnableMWDS = TRUE;
-				pEntry->bEnableMWDS = TRUE;
-				if((pEntry->PortSecured == WPA_802_1X_PORT_SECURED))
-				{
-					SET_MWDS_OPMODE_APCLI(pEntry);
-					DBGPRINT(RT_DEBUG_ERROR, ("SET_MWDS_OPMODE_APCLI OK!\n"));
+					MWDSAPCliPeerEnable(pAd, pApCliEntry, pEntry);
+#endif
 				}
 			}
-			else
-			{
-				pAd->ApCfg.ApCliTab[pEntry->wdev_idx].bEnableMWDS = FALSE;
-				pEntry->bEnableMWDS = FALSE;
-				SET_MWDS_OPMODE_NONE(pEntry);
-			}
-		}
-#endif /* MWDS */
-
-#ifdef SMART_MESH_MONITOR
-			if (IS_ENTRY_APCLI(pEntry) && 
-				(pEntry->wdev_idx < MAX_APCLI_NUM) &&
-				(pEntry->PortSecured == WPA_802_1X_PORT_SECURED))
-			{
-				struct nsmpif_drvevnt_buf drvevnt;
-				drvevnt.data.linkstate.type = NSMPIF_DRVEVNT_EXT_UPLINK_STAT;
-				drvevnt.data.linkstate.link_state = NSMP_UPLINK_STAT_CONNECTED;
-				NdisCopyMemory(drvevnt.data.linkstate.bssid,pEntry->wdev->bssid,MAC_ADDR_LEN);
-				drvevnt.data.linkstate.channel = pAd->CommonCfg.Channel;
-				NdisZeroMemory(drvevnt.data.linkstate.op_channels,sizeof(drvevnt.data.linkstate.op_channels));
-				drvevnt.data.linkstate.op_channels[0] = pAd->CommonCfg.Channel;
-#ifdef DOT11_N_SUPPORT
-				if(pAd->CommonCfg.HtCapability.HtCapInfo.ChannelWidth == BW_40)
-					drvevnt.data.linkstate.op_channels[1] = N_GetSecondaryChannel(pAd);
-#endif /* DOT11_N_SUPPORT */
-				RtmpOSWrielessEventSend(pAd->net_dev, RT_WLAN_EVENT_CUSTOM,NSMPIF_DRVEVNT_EXT_UPLINK_STAT,
-										NULL, (PUCHAR)&drvevnt.data.linkstate, sizeof(drvevnt.data.linkstate));
-			}
-#endif /* SMART_MESH_MONITOR */
+#endif /* defined(MWDS) || defined(MAP_SUPPORT) */
+#ifdef WH_EVENT_NOTIFIER
+            if (pEntry && tr_entry && 
+                (pEntry->PortSecured == WPA_802_1X_PORT_SECURED))
+            {
+                EventHdlr pEventHdlrHook = NULL;
+                pEventHdlrHook = GetEventNotiferHook(WHC_DRVEVNT_EXT_UPLINK_STAT);
+                if(pEventHdlrHook && pEntry->wdev)
+                    pEventHdlrHook(pAd, pEntry, (UINT32)WHC_UPLINK_STAT_CONNECTED);
+            }
+#endif /* WH_EVENT_NOTIFIER */
 #endif /* APLCI_SUPPORT */
 		}
 #endif /* CONFIG_AP_SUPPORT */
 
-#ifdef CONFIG_STA_SUPPORT
-		STA_PORT_SECURED(pAd);
-#endif /* CONFIG_STA_SUPPORT */
 		DBGPRINT(RT_DEBUG_TRACE, ("PeerPairMsg3Action: AuthMode(%s) PairwiseCipher(%s) GroupCipher(%s) \n",
 									GetAuthMode(pEntry->AuthMode),
 									GetEncryptType(pEntry->WepStatus),
 									GetEncryptType(group_cipher)));
 	}
 	else
-	{	
+	{
 #ifdef CONFIG_AP_SUPPORT
 		IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
 		{
-#ifdef APCLI_SUPPORT	
+#ifdef APCLI_SUPPORT
 			/* Patch issue with gateway AP*/
 			/* In WPA mode, AP doesn't send out message 1 of group-key HS.*/
 			/* So, Supplicant shall maintain a timeout action to disconnect */
 			/* this link.*/
 			/* Todo - Does it need to apply to STA ?*/
-			if (IS_ENTRY_APCLI(pEntry))	
+			if (IS_ENTRY_APCLI(pEntry))
 			 	RTMPSetTimer(&pEntry->RetryTimer, PEER_GROUP_KEY_UPDATE_INIV);
 #endif /* APCLI_SUPPORT */
 		}
-#endif /* CONFIG_AP_SUPPORT */		
+#endif /* CONFIG_AP_SUPPORT */
 	}
 
 	/* Init 802.3 header and send out*/
-	MAKE_802_3_HEADER(Header802_3, pEntry->Addr, pCurrentAddr, EAPOL);	
-	RTMPToWirelessSta(pAd, pEntry, 
-					  Header802_3, sizeof(Header802_3), 
-					  (PUCHAR)pEapolFrame, 
+	MAKE_802_3_HEADER(Header802_3, pEntry->Addr, pCurrentAddr, EAPOL);
+	RTMPToWirelessSta(pAd, pEntry,
+					  Header802_3, sizeof(Header802_3),
+					  (PUCHAR)pEapolFrame,
 					  CONV_ARRARY_TO_UINT16(pEapolFrame->Body_Len) + 4, TRUE);
 
 	os_free_mem(NULL, mpool);
+
+
+#ifdef WH_EZ_SETUP
+		if( (IS_EZ_SETUP_ENABLED(pEntry->wdev)) && (IS_ENTRY_APCLI(pEntry)) ){
+		//! Should be done in handle pair four	
+		//	EZ_UPDATE_CAPABILITY_INFO(pAd, EZ_SET_ACTION, CONNECTED, pEntry->func_tb_idx);
+		//	ez_apclient_info_action_frame(pAd, pEntry->wdev);
+#ifdef NEW_CONNECTION_ALGO
+			/*APCLI has connected to a non-easy setup AP, allocate itself a new node number according to the MAC address of the root AP and its own aid.*/
+			ez_handle_pairmsg4(pAd, pEntry);
+#endif
+		}
+#endif /* WIDI_SUPPORT */
+
+
+#ifdef APCLI_OWE_SUPPORT
+		if (IS_ENTRY_APCLI(pEntry) && pEntry->AuthMode == Ndis802_11AuthModeOWE) {
+			OWE_INFO *owe = &pEntry->owe;
+			UINT pmk_len = LEN_PMK;
+			UCHAR intf_idx = pEntry->func_tb_idx;
+			UCHAR CliIdx = 0xff;
+
+			if (pEntry->key_deri_alg == SEC_KEY_DERI_SHA384)
+				pmk_len = LEN_PMK_SHA384;
+
+#ifdef MAC_REPEATER_SUPPORT
+			if (pEntry->bReptCli == TRUE) {
+				intf_idx = pEntry->MatchReptCliIdx;
+				CliIdx = pEntry->MatchReptCliIdx;
+			}
+#endif
+
+			if (owe->pmkid) {
+				apcli_add_pmkid_cache(pAd, pEntry->Addr, owe->pmkid,
+					pEntry->PMK, pmk_len, intf_idx
+#ifdef MAC_REPEATER_SUPPORT
+					, CliIdx
+#endif
+					);
+				MTWF_LOG(DBG_CAT_SEC, CATSEC_OWE, DBG_LVL_ERROR,
+					("Store PMKID for MAC=>0x%02x:%02x:%02x:%02x:%02x:%02x\n",
+					PRINT_MAC(pEntry->Addr)));
+				hex_dump("PMK cache ID", owe->pmkid, LEN_PMKID);
+				hex_dump("PMK key", pEntry->PMK, pmk_len);
+			}
+
+		}
+#endif
+
+#ifdef APCLI_OWE_SUPPORT
+		if (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+			set_sae_instance_removable(&pAd->SaeCfg, pAd->CurrentAddress, pEntry->Addr);
+#endif
 
 
 	DBGPRINT(RT_DEBUG_TRACE, ("<=== PeerPairMsg3Action: send Msg4 of 4-way \n"));
@@ -2074,41 +2343,73 @@ VOID PeerPairMsg4Action(
 #ifdef CONFIG_AP_SUPPORT
 		IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
 		{
+#ifdef DBG
 			UCHAR apidx = 0;
-		
-			if (pEntry->apidx >= pAd->ApCfg.BssidNum)
+#endif /* DBG */
+			if (pEntry->func_tb_idx >= pAd->ApCfg.BssidNum)
 				break;
 		    else
-				apidx = pEntry->apidx;	
+		    {
+#ifdef DBG
+				apidx = pEntry->func_tb_idx;
+				group_cipher = pAd->ApCfg.MBSSID[apidx].wdev.GroupKeyWepStatus;
+#endif /* DBG */
+		    }
 
-			group_cipher = pAd->ApCfg.MBSSID[apidx].wdev.GroupKeyWepStatus;
+
 		}
 #endif /* CONFIG_AP_SUPPORT */
 
+        /* pointer to 802.11 header*/
+        //pHeader = (PHEADER_802_11)Elem->Msg;
+
 		/* skip 802.11_header(24-byte) and LLC_header(8) */
-		pMsg4 = (PEAPOL_PACKET)&Elem->Msg[LENGTH_802_11 + LENGTH_802_1_H]; 
+		pMsg4 = (PEAPOL_PACKET)&Elem->Msg[LENGTH_802_11 + LENGTH_802_1_H];
 		MsgLen = Elem->MsgLen - LENGTH_802_11 - LENGTH_802_1_H;
 
         /* Sanity Check peer Pairwise message 4 - Replay Counter, MIC*/
-		if (PeerWpaMessageSanity(pAd, pMsg4, MsgLen, EAPOL_PAIR_MSG_4, pEntry) == FALSE)
+		if (PeerWpaMessageSanity(pAd, pMsg4, MsgLen, EAPOL_PAIR_MSG_4, pEntry) == FALSE) {
+#ifdef WIFI_DIAG
+			if (IS_ENTRY_CLIENT(pEntry))
+				DiagConnError(pAd, pEntry->func_tb_idx, pEntry->Addr,
+					DIAG_CONN_AUTH_FAIL, REASON_4WAY_HS_MSG4_FAIL);
+#endif
+#ifdef CONN_FAIL_EVENT
+			if (IS_ENTRY_CLIENT(pEntry))
+				ApSendConnFailMsg(pAd,
+					pAd->ApCfg.MBSSID[pEntry->func_tb_idx].Ssid,
+					pAd->ApCfg.MBSSID[pEntry->func_tb_idx].SsidLen,
+					pEntry->Addr,
+					REASON_MIC_FAILURE);
+#endif
 			break;
+		}
 
         /* 3. Install pairwise key */
-		WPAInstallPairwiseKey(pAd, pEntry->apidx, pEntry, TRUE);
-        
+#ifdef MT_MAC
+        if (pAd->chipCap.hif_type != HIF_MT)
+#endif
+			WPAInstallPairwiseKey(pAd, pEntry->func_tb_idx, pEntry, TRUE);
+
         /* 4. upgrade state */
         pEntry->PrivacyFilter = Ndis802_11PrivFilterAcceptAll;
         pEntry->WpaState = AS_PTKINITDONE;
 		pEntry->PortSecured = WPA_802_1X_PORT_SECURED;
-        
+
 #ifdef WSC_AP_SUPPORT
-        if (pAd->ApCfg.MBSSID[pEntry->apidx].WscControl.WscConfMode != WSC_DISABLE)
+        if (pAd->ApCfg.MBSSID[pEntry->func_tb_idx].WscControl.WscConfMode != WSC_DISABLE)
             WscInformFromWPA(pEntry);
 #endif /* WSC_AP_SUPPORT */
 
-		if (pEntry->AuthMode == Ndis802_11AuthModeWPA2 || 
-			pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK)
-		{
+		if (pEntry->AuthMode == Ndis802_11AuthModeWPA2 ||
+			pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK
+#ifdef DOT11_SAE_SUPPORT
+			|| pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+			|| pEntry->AuthMode == Ndis802_11AuthModeOWE
+#endif
+		) {
 			pEntry->GTKState = REKEY_ESTABLISHED;
 			RTMPCancelTimer(&pEntry->RetryTimer, &Cancelled);
 
@@ -2116,21 +2417,25 @@ VOID PeerPairMsg4Action(
 #ifdef DOT11R_FT_SUPPORT
 			if (IS_FT_RSN_STA(pEntry))
 			{
-				PFT_R1HK_ENTRY pR1khEntry;		
+				PFT_R1HK_ENTRY pR1khEntry;
 				PUINT8 	pUCipher = NULL;
 				PUINT8	pAkm = NULL;
 				UINT8	count;
 
 				pUCipher = WPA_ExtractSuiteFromRSNIE(pEntry->RSN_IE, pEntry->RSNIE_Len, PAIRWISE_SUITE, &count);
 				pAkm = WPA_ExtractSuiteFromRSNIE(pEntry->RSN_IE, pEntry->RSNIE_Len, AKM_SUITE, &count);
-				
+
 				/* Record the PMK-R0 related information */
-				RTMPAddPMKIDCache(pAd, 
-								  pEntry->apidx, 
-								  pEntry->Addr, 
-								  pEntry->FT_PMK_R0_NAME, 
-								  pEntry->FT_PMK_R0);
-				
+				RTMPAddPMKIDCache(pAd,
+								  pEntry->func_tb_idx,
+								  pEntry->Addr,
+								  pEntry->FT_PMK_R0_NAME,
+								  pEntry->FT_PMK_R0
+#ifdef CONFIG_OWE_SUPPORT
+								, LEN_PMK
+#endif
+								  );
+
 				/* Delete previous entry */
 				pR1khEntry = FT_R1khEntryTabLookup(pAd, pEntry->FT_PMK_R1_NAME);
 				if (pR1khEntry != NULL)
@@ -2193,46 +2498,85 @@ VOID PeerPairMsg4Action(
         	{
         		UCHAR  PMK_key[20];
 				UCHAR  digest[80];
-			
+
 				/* Calculate PMKID, refer to IEEE 802.11i-2004 8.5.1.2*/
 				NdisMoveMemory(&PMK_key[0], "PMK Name", 8);
-				NdisMoveMemory(&PMK_key[8], pAd->ApCfg.MBSSID[pEntry->apidx].wdev.bssid, MAC_ADDR_LEN);
+				NdisMoveMemory(&PMK_key[8], pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.bssid, MAC_ADDR_LEN);
 				NdisMoveMemory(&PMK_key[14], pEntry->Addr, MAC_ADDR_LEN);
-				RT_HMAC_SHA1(pAd->ApCfg.MBSSID[pEntry->apidx].PMK, PMK_LEN, PMK_key, 20, digest, SHA1_DIGEST_SIZE);
-				RTMPAddPMKIDCache(pAd, pEntry->apidx, pEntry->Addr, digest, pAd->ApCfg.MBSSID[pEntry->apidx].PMK);
+				RT_HMAC_SHA1(pAd->ApCfg.MBSSID[pEntry->func_tb_idx].PMK, PMK_LEN, PMK_key, 20, digest, SHA1_DIGEST_SIZE);
+				RTMPAddPMKIDCache(pAd, pEntry->func_tb_idx, pEntry->Addr,
+							digest, pAd->ApCfg.MBSSID[pEntry->func_tb_idx].PMK
+#ifdef CONFIG_OWE_SUPPORT
+							, LEN_PMK
+#endif
+						);
 				DBGPRINT(RT_DEBUG_TRACE, ("Calc PMKID=%02x:%02x:%02x:%02x:%02x:%02x\n", digest[0],digest[1],digest[2],digest[3],digest[4],digest[5]));
         	}
-#endif /* DOT1X_SUPPORT */			
-#ifdef MWDS
-			if((pEntry->PortSecured == WPA_802_1X_PORT_SECURED))
-			{
-				MWDSProxyEntryDelete(pAd,pEntry->Addr);
-				if(pEntry->bEnableMWDS)
-				{
-					SET_MWDS_OPMODE_AP(pEntry);
-					MWDSConnEntryUpdate(pAd,pEntry->wcid);
-					DBGPRINT(RT_DEBUG_ERROR, ("SET_MWDS_OPMODE_AP OK!\n"));
+#endif /* DOT1X_SUPPORT */
+#ifdef DOT11_SAE_SUPPORT
+			else if (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+				set_sae_instance_removable(&pAd->SaeCfg,
+								pAd->ApCfg.MBSSID[pEntry->func_tb_idx].wdev.bssid,
+								pEntry->Addr);
+#endif
+
+#ifdef CONFIG_OWE_SUPPORT
+			else if (pEntry->AuthMode == Ndis802_11AuthModeOWE) {
+				INT CacheIdx;/* Key cache */
+
+				if (pEntry->owe.pmkid) {
+					UINT8 pmk_len = LEN_PMK;
+					MULTISSID_STRUCT *pMbss = &pAd->ApCfg.MBSSID[pEntry->func_tb_idx];
+
+					if (pEntry->key_deri_alg == SEC_KEY_DERI_SHA384)
+						pmk_len = LEN_PMK_SHA384;
+
+					CacheIdx = RTMPSearchPMKIDCache(pAd, pEntry->func_tb_idx, pEntry->Addr);
+					if ((CacheIdx == -1) ||
+						((RTMPEqualMemory(pEntry->owe.pmkid,
+						&pMbss->PMKIDCache.BSSIDInfo[CacheIdx].PMKID,
+						pmk_len)) == 0)) {
+						CacheIdx = -1;
+					}
+					hex_dump("store pmkid:", pEntry->owe.pmkid, LEN_PMKID);
+					RTMPAddPMKIDCache(pAd,
+							pEntry->func_tb_idx,
+							pEntry->Addr,
+							pEntry->owe.pmkid,
+							pEntry->PMK,
+							pmk_len);
+					/* store_pmkid_cache_in_sec_config(pAd, pEntry, CacheIdx); */
 				}
-				else
-					SET_MWDS_OPMODE_NONE(pEntry);
 			}
-#endif /* MWDS */
-#ifdef SMART_MESH_MONITOR
-			if (pEntry->PortSecured == WPA_802_1X_PORT_SECURED)
-			{
-				struct nsmpif_drvevnt_buf drvevnt;
-				drvevnt.data.join.type = NSMPIF_DRVEVNT_STA_JOIN;
-				drvevnt.data.join.channel = pAd->CommonCfg.Channel;
-				NdisCopyMemory(drvevnt.data.join.sta_mac, pEntry->Addr, MAC_ADDR_LEN);
-				drvevnt.data.join.aid= pEntry->Aid;
-				RtmpOSWrielessEventSend(pAd->net_dev, RT_WLAN_EVENT_CUSTOM,NSMPIF_DRVEVNT_STA_JOIN,
-										NULL, (PUCHAR)&drvevnt.data.join, sizeof(drvevnt.data.join));
-			}
-#endif /* SMART_MESH_MONITOR */			
+#endif /*CONFIG_OWE_SUPPORT*/
+
+
 #endif /* CONFIG_AP_SUPPORT */
+#if defined(MWDS) || defined(MAP_SUPPORT) || defined(WAPP_SUPPORT)
+		if (pEntry->PortSecured == WPA_802_1X_PORT_SECURED) {
+#ifdef MWDS
+			MWDSAPPeerEnable(pAd, pEntry);
+#endif
+
+#ifdef WAPP_SUPPORT
+			wapp_send_cli_join_event(pAd, pEntry);
+#endif
+		}
+#endif
+
+#ifdef WH_EVENT_NOTIFIER
+		if (pEntry && tr_entry && (pEntry->PortSecured == WPA_802_1X_PORT_SECURED))
+		{
+			EventHdlr pEventHdlrHook = NULL;
+			pEventHdlrHook = GetEventNotiferHook(WHC_DRVEVNT_STA_JOIN);
+			if(pEventHdlrHook && pEntry->wdev)
+				pEventHdlrHook(pAd, pEntry, Elem);
+		}
+#endif /* WH_EVENT_NOTIFIER */
 
 			/* send wireless event - for set key done WPA2*/
-				RTMPSendWirelessEvent(pAd, IW_SET_KEY_DONE_WPA2_EVENT_FLAG, pEntry->Addr, pEntry->apidx, 0); 
+				RTMPSendWirelessEvent(pAd, IW_SET_KEY_DONE_WPA2_EVENT_FLAG, pEntry->Addr, pEntry->wdev->wdev_idx, 0);
+
 #ifdef CONFIG_HOTSPOT_R2
 		if (pEntry->IsWNMReqValid == TRUE)
 		{
@@ -3409,48 +3753,51 @@ VOID	GenRandom(
 		/* concatenate the last result*/
 		NdisMoveMemory(&local[curr],  result, 32);
 		curr +=	32;
-		
+
 		/* concatenate a variable */
-		NdisMoveMemory(&local[curr],  &i,  2);		
+		NdisMoveMemory(&local[curr],  &i,  2);
 		curr +=	2;
 
 		/* calculate the result*/
-		PRF(KeyCounter, 32, prefix,12, local, curr, result, 32); 
+		PRF(KeyCounter, 32, prefix,12, local, curr, result, 32);
 	}
-	
-	NdisMoveMemory(random, result,	32);	
+
+	NdisMoveMemory(random, result,	32);
 }
 
 /*
 	========================================================================
-	
+
 	Routine Description:
-		Build cipher suite in RSN-IE. 
-		It only shall be called by RTMPMakeRSNIE. 
+		Build cipher suite in RSN-IE.
+		It only shall be called by RTMPMakeRSNIE.
 
 	Arguments:
-		pAd			-	pointer to our pAdapter context	
+		pAd			-	pointer to our pAdapter context
     	ElementID	-	indicate the WPA1 or WPA2
     	WepStatus	-	indicate the encryption type
-		bMixCipher	-	a boolean to indicate the pairwise cipher and group 
+		bMixCipher	-	a boolean to indicate the pairwise cipher and group
 						cipher are the same or not
-		
+
 	Return Value:
-		
+
 	Note:
-		
+
 	========================================================================
 */
 static VOID RTMPMakeRsnIeCipher(
 	IN  PRTMP_ADAPTER   pAd,
-	IN	UCHAR			ElementID,	
+	IN	UCHAR			ElementID,
 	IN	UINT			WepStatus,
+#ifdef DOT11_SAE_SUPPORT
+	IN NDIS_802_11_AUTHENTICATION_MODE AuthMode,
+#endif
 	IN	UCHAR			apidx,
 	IN	BOOLEAN			bMixCipher,
 	IN	UCHAR			FlexibleCipher,
 	OUT	PUCHAR			pRsnIe,
 	OUT	UCHAR			*rsn_len)
-{		
+{
 	UCHAR	PairwiseCnt;
 
 	*rsn_len = 0;
@@ -3462,6 +3809,17 @@ static VOID RTMPMakeRsnIeCipher(
 
 		/* Assign the verson as 1*/
 		pRsnie_cipher->version = 1;
+
+#ifdef DOT11_SAE_SUPPORT
+	if (WepStatus == Ndis802_11TKIPEnable || WepStatus == Ndis802_11TKIPAESMix) {
+		if (AuthMode == Ndis802_11AuthModeWPA3PSK ||
+			AuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK) {
+			MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+				("==> %s not support group cipher on SAE\n", __func__));
+			return;
+		}
+	}
+#endif
 
         switch (WepStatus)
         {
@@ -3478,12 +3836,25 @@ static VOID RTMPMakeRsnIeCipher(
 				if (bMixCipher)
 					NdisMoveMemory(pRsnie_cipher->mcast, OUI_WPA2_TKIP, 4);
 				else
-					NdisMoveMemory(pRsnie_cipher->mcast, OUI_WPA2_CCMP, 4);								
+					NdisMoveMemory(pRsnie_cipher->mcast, OUI_WPA2_CCMP, 4);
                 pRsnie_cipher->ucount = 1;
                 NdisMoveMemory(pRsnie_cipher->ucast[0].oui, OUI_WPA2_CCMP, 4);
                 *rsn_len = sizeof(RSNIE2);
                 break;
-
+#ifdef CONFIG_OWE_SUPPORT
+	case Ndis802_11CCMP128Enable:
+		NdisMoveMemory(pRsnie_cipher->mcast, OUI_WPA2_CIPHER_CCMP128, 4);
+		pRsnie_cipher->ucount = 1;
+		NdisMoveMemory(pRsnie_cipher->ucast[0].oui, OUI_WPA2_CIPHER_CCMP128, 4);
+		*rsn_len = sizeof(RSNIE2);/* mixed TBD */
+		break;
+	case Ndis802_11CCMP256Enable:
+		NdisMoveMemory(pRsnie_cipher->mcast, OUI_WPA2_CIPHER_CCMP256, 4);
+		pRsnie_cipher->ucount = 1;
+		NdisMoveMemory(pRsnie_cipher->ucast[0].oui, OUI_WPA2_CIPHER_CCMP256, 4);
+		*rsn_len = sizeof(RSNIE2);
+		break;
+#endif
 			/* TKIP-AES mix mode*/
             case Ndis802_11TKIPAESMix:
                 NdisMoveMemory(pRsnie_cipher->mcast, OUI_WPA2_TKIP, 4);
@@ -3738,29 +4109,32 @@ static VOID RTMPMakeRsnIeAKM(
                         }
                 }
 #endif /* CONFIG_AP_SUPPORT */
-#ifdef CONFIG_STA_SUPPORT	
-                IF_DEV_CONFIG_OPMODE_ON_STA(pAd)
-                {
-                        ULONG BssIdx;
-                        BSS_ENTRY *pInBss = NULL;
-
-                        BssIdx = BssTableSearchWithSSID(&pAd->MlmeAux.SsidBssTab, pAd->MlmeAux.Bssid, pAd->CommonCfg.Ssid, pAd->CommonCfg.SsidLen, pAd->CommonCfg.Channel);
-                        if (BssIdx != BSS_NOT_FOUND)
-                        {
-                                pInBss = &pAd->MlmeAux.SsidBssTab.BssEntry[BssIdx];
-                                if (CLIENT_STATUS_TEST_FLAG(pInBss, fCLIENT_STATUS_USE_SHA256))
-                                {
-                                        NdisMoveMemory(pRsnie_auth->auth[0].oui, OUI_WPA2_1X_SHA256, 4);
-                                        DBGPRINT(RT_DEBUG_WARN, ("[PMF]%s: Insert 1X-SHA256 to AKM of RSNIE\n", __FUNCTION__));
-                                }
-                        }
-                }
-#endif /* CONFIG_STA_SUPPORT */
 #endif /* DOT11W_PMF_SUPPORT */
                 break;
-
+#ifdef DOT11_SAE_SUPPORT
+	case Ndis802_11AuthModeWPA3PSK:
+		NdisMoveMemory(pRsnie_auth->auth[0].oui, OUI_WPA2_AKM_SAE_SHA256, 4);
+		AkmCnt = 1;/* FT WPA3 PSK is TBD */
+		break;
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	case Ndis802_11AuthModeOWE:
+		NdisMoveMemory(pRsnie_auth->auth[0].oui, OUI_WPA2_AKM_OWE, 4);
+		AkmCnt = 1;/* FT WPA3 PSK is TBD */
+		break;
+#endif
+#ifdef DOT11_SAE_SUPPORT
+	case Ndis802_11AuthModeWPA2PSKWPA3PSK:
+		AkmCnt = 0;
+		NdisMoveMemory(pRsnie_auth->auth[0].oui, OUI_WPA2_PSK_AKM, 4);
+		AkmCnt++;
+		NdisMoveMemory(pRsnie_auth->auth[0].oui + (4*AkmCnt), OUI_WPA2_AKM_SAE_SHA256, 4);
+		AkmCnt++;
+		break;
+#endif
             case Ndis802_11AuthModeWPA2PSK:
             case Ndis802_11AuthModeWPA1PSKWPA2PSK:
+
 #ifdef DOT11R_FT_SUPPORT
 				if (bFtEnabled && (AkmCnt > 0))
 				{
@@ -3954,34 +4328,119 @@ static VOID RTMPInsertRsnIeZeroPMKID(
 	/* it could be ignored in WPA1 mode*/
 	if (ElementID == WpaIe)
 		return;
-	
+
 #ifdef CONFIG_AP_SUPPORT
 	IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
 	{
-		if (apidx < pAd->ApCfg.BssidNum)		
+#ifdef APCLI_DOT11W_PMF_SUPPORT
+#ifdef APCLI_SUPPORT
+		if (apidx >= MIN_NET_DEVICE_FOR_APCLI) {
+			PAPCLI_STRUCT pApCliEntry = &pAd->ApCfg.ApCliTab[apidx - MIN_NET_DEVICE_FOR_APCLI];
+
+			if (pApCliEntry->PmfCfg.MFPC)
+				goto InsertPMKIDCount;
+		} else
+#endif /* APCLI_SUPPORT */
+#endif /* APCLI_DOT11W_PMF_SUPPORT */
+		if (apidx < pAd->ApCfg.BssidNum)
 		{
-			PMULTISSID_STRUCT pMbss = &pAd->ApCfg.MBSSID[apidx];
+			MULTISSID_STRUCT *pMbss = &pAd->ApCfg.MBSSID[apidx];
                         if (pMbss->PmfCfg.MFPC)
                                 goto InsertPMKIDCount;
 		}
 	}
 #endif /* CONFIG_AP_SUPPORT */
-#ifdef CONFIG_STA_SUPPORT
-	IF_DEV_CONFIG_OPMODE_ON_STA(pAd)
-	{		
-                if (pAd->StaCfg.PmfCfg.MFPC)
-                        goto InsertPMKIDCount;
-	}
-#endif /* CONFIG_STA_SUPPORT */
         return;
 
-InsertPMKIDCount:	
+InsertPMKIDCount:
 	pBuf = (pRsnIe + (*rsn_len));
-	
-	NdisMoveMemory(pBuf, ZeroPmkID, 2);	
+
+	NdisMoveMemory(pBuf, ZeroPmkID, 2);
 	(*rsn_len) += 2;	/* update current RSNIE length	*/
 }
 #endif /* DOT11W_PMF_SUPPORT */
+
+#if defined(CONFIG_OWE_SUPPORT) || defined(DOT11_SAE_SUPPORT)
+static VOID RTMPInsertRsnIePMKID(
+	IN  PRTMP_ADAPTER   pAd,
+	IN	UCHAR			ElementID,
+	IN	UINT			AuthMode,
+	IN	UCHAR			apidx,
+	IN MAC_TABLE_ENTRY * pEntry,
+	OUT	PUCHAR			pRsnIe,
+	OUT	UCHAR			*rsn_len)
+{
+
+	PUINT8		pBuf;
+#ifdef DOT11W_PMF_SUPPORT
+	UCHAR ZeroPmkID[2] = {0x00, 0x00};
+	BOOLEAN MFP_Enabled = FALSE;
+#ifdef APCLI_DOT11W_PMF_SUPPORT
+#ifdef APCLI_SUPPORT
+	if (apidx >= MIN_NET_DEVICE_FOR_APCLI) {
+		PAPCLI_STRUCT pApCliEntry = &pAd->ApCfg.ApCliTab[apidx - MIN_NET_DEVICE_FOR_APCLI];
+
+		MFP_Enabled = pApCliEntry->PmfCfg.MFPC;
+	} else
+#endif /* APCLI_SUPPORT */
+#endif /* APCLI_DOT11W_PMF_SUPPORT */
+	if (apidx < pAd->ApCfg.BssidNum) {
+		MULTISSID_STRUCT *pMbss = &pAd->ApCfg.MBSSID[apidx];
+
+		MFP_Enabled = pMbss->PmfCfg.MFPC;
+	}
+#endif
+
+	if (ElementID == Wpa2Ie) {
+
+#ifdef CONFIG_AP_SUPPORT
+	pBuf = pRsnIe + (*rsn_len);
+#ifdef DOT11_SAE_SUPPORT
+	if ((AuthMode == Ndis802_11AuthModeWPA3PSK || AuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK)
+		&& pEntry && (IS_ENTRY_CLIENT(pEntry)
+#ifdef APCLI_SAE_SUPPORT
+		|| IS_ENTRY_APCLI(pEntry)
+#endif
+		) && is_pmkid_cache_in_entry(pEntry)) {
+
+		UINT16	pmk_count = 1;
+
+		pmk_count = cpu2le16(pmk_count);
+		NdisMoveMemory(pBuf, &pmk_count, sizeof(pmk_count));
+		NdisMoveMemory(pBuf+sizeof(pmk_count), pEntry->pmkid, LEN_PMKID);
+		(*rsn_len) += sizeof(pmk_count) + LEN_PMKID;
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+				("%s: (SAE) including the PMKID.\n", __func__));
+		}
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	else if (AuthMode == Ndis802_11AuthModeOWE
+		&& pEntry && (IS_ENTRY_CLIENT(pEntry)
+#ifdef APCLI_OWE_SUPPORT
+		|| IS_ENTRY_APCLI(pEntry)
+#endif
+		) && is_pmkid_cache_in_entry(pEntry)) {
+		UINT16	pmk_count = 1;
+
+		pmk_count = cpu2le16(pmk_count);
+		NdisMoveMemory(pBuf, &pmk_count, sizeof(pmk_count));
+		NdisMoveMemory(pBuf+sizeof(pmk_count), pEntry->pmkid, LEN_PMKID);
+		hex_dump("pmkid = ",  pEntry->pmkid, LEN_PMKID);
+		(*rsn_len) += sizeof(pmk_count) + LEN_PMKID;
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+				("%s: (OWE) including the PMKID.\n", __func__));
+			}
+#endif
+#ifdef DOT11W_PMF_SUPPORT
+		else if (MFP_Enabled) {
+			NdisMoveMemory(pBuf, ZeroPmkID, 2);
+			(*rsn_len) += 2;
+		}
+#endif /* DOT11W_PMF_SUPPORT */
+#endif /* CONFIG_AP_SUPPORT */
+	}
+}
+#endif
 
 /*
 	========================================================================
@@ -4071,20 +4530,27 @@ VOID RTMPMakeRSNIE(RTMP_ADAPTER *pAd, UINT AuthMode, UINT WepStatus, UCHAR apidx
 			/* Sanity check for apidx */
 			MBSS_MR_APIDX_SANITY_CHECK(pAd, apidx);
 #ifdef HOSTAPD_SUPPORT
-			if(pAd->ApCfg.MBSSID[apidx].Hostapd != Hostapd_Diable)
+			if(pAd->ApCfg.MBSSID[apidx].Hostapd)
 				return;
 #endif /* HOSTAPD_SUPPORT */
 
-			if ((AuthMode != Ndis802_11AuthModeWPA) && 
-				(AuthMode != Ndis802_11AuthModeWPAPSK) && 
-				(AuthMode != Ndis802_11AuthModeWPA2) && 
-				(AuthMode != Ndis802_11AuthModeWPA2PSK) && 
-				(AuthMode != Ndis802_11AuthModeWPA1WPA2) && 
+			if ((AuthMode != Ndis802_11AuthModeWPA) &&
+				(AuthMode != Ndis802_11AuthModeWPAPSK) &&
+				(AuthMode != Ndis802_11AuthModeWPA2) &&
+				(AuthMode != Ndis802_11AuthModeWPA2PSK) &&
+				(AuthMode != Ndis802_11AuthModeWPA1WPA2) &&
 				(AuthMode != Ndis802_11AuthModeWPA1PSKWPA2PSK)
 #ifdef WAPI_SUPPORT
 				&& (AuthMode != Ndis802_11AuthModeWAICERT)
 				&& (AuthMode != Ndis802_11AuthModeWAIPSK)
 #endif /* WAPI_SUPPORT */
+#ifdef DOT11_SAE_SUPPORT
+				&& (AuthMode != Ndis802_11AuthModeWPA3PSK)
+				&& (AuthMode != Ndis802_11AuthModeWPA2PSKWPA3PSK)
+#endif /* DOT11_SAE_SUPPORT */
+#ifdef CONFIG_OWE_SUPPORT
+				&& (AuthMode != Ndis802_11AuthModeOWE)
+#endif /* DOT11_SAE_SUPPORT */
 				)
 				return;
 
@@ -4185,11 +4651,15 @@ VOID RTMPMakeRSNIE(RTMP_ADAPTER *pAd, UINT AuthMode, UINT WepStatus, UCHAR apidx
 		RTMPInsertWapiIe(AuthMode, WepStatus, pRsnIe, &p_offset);
 	}
 	else
-#endif /* WAPI_SUPPORT */		
+#endif /* WAPI_SUPPORT */
 	{
 		/* Build the primary RSNIE*/
 		/* 1. insert cipher suite*/
-		RTMPMakeRsnIeCipher(pAd, PrimaryRsnie, WepStatus, apidx, bMixCipher, FlexibleCipher, pRsnIe, &p_offset);
+		RTMPMakeRsnIeCipher(pAd, PrimaryRsnie, WepStatus,
+#ifdef DOT11_SAE_SUPPORT
+					AuthMode,
+#endif
+					apidx, bMixCipher, FlexibleCipher, pRsnIe, &p_offset);
 
 		/* 2. insert AKM*/
 		RTMPMakeRsnIeAKM(pAd, PrimaryRsnie, AuthMode, apidx, pRsnIe, &p_offset);
@@ -4225,7 +4695,12 @@ VOID RTMPMakeRSNIE(RTMP_ADAPTER *pAd, UINT AuthMode, UINT WepStatus, UCHAR apidx
 		if (bMixRsnIe)
 		{
 			/* 1. insert cipher suite*/
-			RTMPMakeRsnIeCipher(pAd, Wpa2Ie, WepStatus, apidx, bMixCipher, FlexibleCipher, pRsnIe_ex, &s_offset);
+			RTMPMakeRsnIeCipher(pAd, Wpa2Ie, WepStatus,
+#ifdef DOT11_SAE_SUPPORT
+						AuthMode,
+#endif
+						apidx, bMixCipher, FlexibleCipher,
+						pRsnIe_ex, &s_offset);
 
 			/* 2. insert AKM*/
 			RTMPMakeRsnIeAKM(pAd, Wpa2Ie, AuthMode, apidx, pRsnIe_ex, &s_offset);
@@ -4250,6 +4725,228 @@ VOID RTMPMakeRSNIE(RTMP_ADAPTER *pAd, UINT AuthMode, UINT WepStatus, UCHAR apidx
 #endif /* CONFIG_AP_SUPPORT */
 
 }
+
+
+/* For OWE, make RSNIE.*/
+#if defined(CONFIG_OWE_SUPPORT) || defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+VOID WPAMakeEntryRSNIE(
+	IN PRTMP_ADAPTER pAd,
+	IN UINT AuthMode,
+	IN UINT WepStatus,
+	IN MAC_TABLE_ENTRY * pEntry)
+{
+		UCHAR apidx;
+		PUCHAR		pRsnIe = NULL;			/* primary RSNIE*/
+		UCHAR		*rsnielen_cur_p = 0;	/* the length of the primary RSNIE		*/
+#ifdef CONFIG_AP_SUPPORT
+		PUCHAR		pRsnIe_ex = NULL;		/* secondary RSNIE, it's ONLY used in WPA-mix mode */
+		BOOLEAN     bMixRsnIe = FALSE;	  /* indicate WPA-mix mode is on or off*/
+		UCHAR		s_offset;
+#endif /* CONFIG_AP_SUPPORT */
+		UCHAR		*rsnielen_ex_cur_p = 0; /* the length of the secondary RSNIE		*/
+		UCHAR		PrimaryRsnie;
+		BOOLEAN     bMixCipher = FALSE; /* indicate the pairwise and group cipher are different*/
+		UCHAR		p_offset;
+		/* it provide the more flexible cipher combination in WPA-WPA2 and TKIPAES mode*/
+		WPA_MIX_PAIR_CIPHER FlexibleCipher = MIX_CIPHER_NOTUSE;
+
+		rsnielen_cur_p = NULL;
+		rsnielen_ex_cur_p = NULL;
+		apidx = pEntry->func_tb_idx;
+
+		do {
+
+#ifdef APCLI_SUPPORT
+			if (apidx >= MIN_NET_DEVICE_FOR_APCLI) {
+				UINT apcliIfidx = 0;
+
+				/* Only support WPAPSK or WPA2PSK for AP-Client mode */
+				{
+					if ((AuthMode != Ndis802_11AuthModeWPAPSK) &&
+						(AuthMode != Ndis802_11AuthModeWPA2PSK)
+#ifdef APCLI_SAE_SUPPORT
+						&& (AuthMode != Ndis802_11AuthModeWPA3PSK)
+#endif
+#ifdef APCLI_OWE_SUPPORT
+						&& (AuthMode != Ndis802_11AuthModeOWE)
+#endif
+						)
+					return;
+				}
+
+				DBGPRINT(RT_DEBUG_TRACE, ("==> RTMPMakeRSNIE(ApCli)\n"));
+
+				apcliIfidx = apidx - MIN_NET_DEVICE_FOR_APCLI;
+
+				/* Initiate some related information */
+				if (apcliIfidx < MAX_APCLI_NUM) {
+					pAd->ApCfg.ApCliTab[apcliIfidx].RSNIE_Len = 0;
+					NdisZeroMemory(pAd->ApCfg.ApCliTab[apcliIfidx].RSN_IE, MAX_LEN_OF_RSNIE);
+					rsnielen_cur_p = &pAd->ApCfg.ApCliTab[apcliIfidx].RSNIE_Len;
+					pRsnIe = pAd->ApCfg.ApCliTab[apcliIfidx].RSN_IE;
+
+					bMixCipher = pAd->ApCfg.ApCliTab[apcliIfidx].bMixCipher;
+					break;
+				} else {
+					DBGPRINT(RT_DEBUG_ERROR,
+						("RTMPMakeRSNIE: invalid apcliIfidx(%d)\n", apcliIfidx));
+					return;
+				}
+			}
+#endif /* APCLI_SUPPORT */
+
+#ifdef CONFIG_AP_SUPPORT
+			IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
+			{
+				/* Sanity check for apidx */
+				MBSS_MR_APIDX_SANITY_CHECK(pAd, apidx);
+#ifdef HOSTAPD_SUPPORT
+				if (pAd->ApCfg.MBSSID[apidx].Hostapd)
+					return;
+#endif /* HOSTAPD_SUPPORT */
+
+				if ((AuthMode != Ndis802_11AuthModeWPA) &&
+					(AuthMode != Ndis802_11AuthModeWPAPSK) &&
+					(AuthMode != Ndis802_11AuthModeWPA2) &&
+					(AuthMode != Ndis802_11AuthModeWPA2PSK) &&
+					(AuthMode != Ndis802_11AuthModeWPA1WPA2) &&
+					(AuthMode != Ndis802_11AuthModeWPA1PSKWPA2PSK)
+#ifdef WAPI_SUPPORT
+					&& (AuthMode != Ndis802_11AuthModeWAICERT)
+					&& (AuthMode != Ndis802_11AuthModeWAIPSK)
+#endif /* WAPI_SUPPORT */
+#ifdef DOT11_SAE_SUPPORT
+					&& (AuthMode != Ndis802_11AuthModeWPA3PSK)
+					&& (AuthMode != Ndis802_11AuthModeWPA2PSKWPA3PSK)
+#endif /* DOT11_SAE_SUPPORT */
+#ifdef CONFIG_OWE_SUPPORT
+					&& (AuthMode != Ndis802_11AuthModeOWE)
+#endif /* DOT11_SAE_SUPPORT */
+					)
+					return;
+
+				DBGPRINT(RT_DEBUG_TRACE, ("==> RTMPMakeRSNIE(AP-ra%d)\n", apidx));
+
+				/* decide the group key encryption type */
+				if (WepStatus == Ndis802_11TKIPAESMix) {
+					pAd->ApCfg.MBSSID[apidx].wdev.GroupKeyWepStatus = Ndis802_11TKIPEnable;
+					FlexibleCipher = pAd->ApCfg.MBSSID[apidx].wdev.WpaMixPairCipher;
+				} else
+					pAd->ApCfg.MBSSID[apidx].wdev.GroupKeyWepStatus = WepStatus;
+
+				/* Initiate some related information */
+				pEntry->RSNE_Len[0] = 0;
+				pEntry->RSNE_Len[1] = 0;
+				NdisZeroMemory(pEntry->RSNE_Content[0], MAX_LEN_OF_RSNIE);
+				NdisZeroMemory(pEntry->RSNE_Content[1], MAX_LEN_OF_RSNIE);
+
+				/* Pointer to the first RSNIE context */
+				rsnielen_cur_p = &pEntry->RSNE_Len[0];
+				pRsnIe = pEntry->RSNE_Content[0];
+
+				/* Pointer to the secondary RSNIE context */
+				rsnielen_ex_cur_p = &pEntry->RSNE_Len[1];
+				pRsnIe_ex = pEntry->RSNE_Content[1];
+
+				/* Decide whether the authentication mode is WPA1-WPA2 mixed mode */
+				if ((AuthMode == Ndis802_11AuthModeWPA1WPA2) ||
+					(AuthMode == Ndis802_11AuthModeWPA1PSKWPA2PSK))
+					bMixRsnIe = TRUE;
+				break;
+			}
+#endif /* CONFIG_AP_SUPPORT */
+
+		} while (FALSE);
+
+		/* indicate primary RSNIE as WPA or WPA2*/
+		if ((AuthMode == Ndis802_11AuthModeWPA) ||
+			(AuthMode == Ndis802_11AuthModeWPAPSK) ||
+			(AuthMode == Ndis802_11AuthModeWPANone) ||
+			(AuthMode == Ndis802_11AuthModeWPA1WPA2) ||
+			(AuthMode == Ndis802_11AuthModeWPA1PSKWPA2PSK))
+			PrimaryRsnie = WpaIe;
+#ifdef WAPI_SUPPORT
+		else if ((AuthMode == Ndis802_11AuthModeWAICERT) ||
+				 (AuthMode == Ndis802_11AuthModeWAIPSK))
+			PrimaryRsnie = WapiIe;
+#endif /* WAPI_SUPPORT */
+		else
+			PrimaryRsnie = Wpa2Ie;
+
+#ifdef WAPI_SUPPORT
+		if (PrimaryRsnie == WapiIe)
+			RTMPInsertWapiIe(AuthMode, WepStatus, pRsnIe, &p_offset);
+		else
+#endif /* WAPI_SUPPORT */
+		{
+			/* Build the primary RSNIE*/
+			/* 1. insert cipher suite*/
+			RTMPMakeRsnIeCipher(pAd, PrimaryRsnie, WepStatus,
+#ifdef DOT11_SAE_SUPPORT
+						AuthMode,
+#endif
+						apidx, bMixCipher, FlexibleCipher, pRsnIe, &p_offset);
+
+			/* 2. insert AKM*/
+			RTMPMakeRsnIeAKM(pAd, PrimaryRsnie, AuthMode, apidx, pRsnIe, &p_offset);
+
+			/* 3. insert capability*/
+			RTMPMakeRsnIeCap(pAd, PrimaryRsnie, apidx, pRsnIe, &p_offset);
+
+			/* 4. Insert PMKID */
+			RTMPInsertRsnIePMKID(pAd, PrimaryRsnie, AuthMode, apidx, pEntry, pRsnIe, &p_offset);
+#ifdef DOT11W_PMF_SUPPORT
+			/* 5. Insert Group Management Cipher*/
+			PMF_MakeRsnIeGMgmtCipher(pAd, PrimaryRsnie, apidx, pRsnIe, &p_offset);
+#endif /* DOT11W_PMF_SUPPORT */
+		}
+
+		/* 4. update the RSNIE length*/
+		if (rsnielen_cur_p == NULL) {
+			DBGPRINT(RT_DEBUG_ERROR, ("%s: rsnielen_cur_p == NULL!\n", __func__));
+			return;
+		}
+
+		*rsnielen_cur_p = p_offset;
+
+		hex_dump("The primary RSNIE", pRsnIe, (*rsnielen_cur_p));
+
+#ifdef CONFIG_AP_SUPPORT
+		if ((pAd->OpMode == OPMODE_AP)
+			) {
+			/* if necessary, build the secondary RSNIE*/
+			if (bMixRsnIe) {
+				/* 1. insert cipher suite*/
+				RTMPMakeRsnIeCipher(pAd, Wpa2Ie, WepStatus,
+#ifdef DOT11_SAE_SUPPORT
+							AuthMode,
+#endif
+							apidx, bMixCipher, FlexibleCipher,
+							pRsnIe_ex, &s_offset);
+
+				/* 2. insert AKM*/
+				RTMPMakeRsnIeAKM(pAd, Wpa2Ie, AuthMode, apidx, pRsnIe_ex, &s_offset);
+
+				/* 3. insert capability*/
+				RTMPMakeRsnIeCap(pAd, Wpa2Ie, apidx, pRsnIe_ex, &s_offset);
+
+#ifdef DOT11W_PMF_SUPPORT
+				/* 4. Insert PMKID */
+				RTMPInsertRsnIeZeroPMKID(pAd, Wpa2Ie, apidx, pRsnIe_ex, &s_offset);
+
+				/* 5. Insert Group Management Cipher*/
+				PMF_MakeRsnIeGMgmtCipher(pAd, Wpa2Ie, apidx, pRsnIe_ex, &s_offset);
+#endif /* DOT11W_PMF_SUPPORT */
+
+				/* Update the RSNIE length*/
+				*rsnielen_ex_cur_p = s_offset;
+				hex_dump("The secondary RSNIE", pRsnIe_ex, (*rsnielen_ex_cur_p));
+			}
+		}
+#endif /* CONFIG_AP_SUPPORT */
+
+	}
+#endif
 
 /*
     ==========================================================================
@@ -4843,10 +5540,17 @@ VOID	ConstructEapolMsg(
 	UCHAR	KeyDescVer;
 
 	/* Choose WPA2 or not*/
-	if ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) || 
-		(pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK))
+	if ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) ||
+		(pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK)
+#ifdef DOT11_SAE_SUPPORT
+		|| (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+		|| (pEntry->AuthMode == Ndis802_11AuthModeOWE)
+#endif
+	)
 		bWPA2 = TRUE;
-		
+
     /* Init Packet and Fill header    */
     pMsg->ProVer = EAPOL_VER;
     pMsg->ProType = EAPOLKey;
@@ -4859,16 +5563,26 @@ VOID	ConstructEapolMsg(
 		pMsg->KeyDesc.Type = WPA2_KEY_DESC;
 	else
 		pMsg->KeyDesc.Type = WPA1_KEY_DESC;
-			
+
+#ifdef DOT11_SAE_SUPPORT
+	if (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+		KeyDescVer = KEY_DESC_NOT_DEFINED;
+	else
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	if (pEntry->AuthMode == Ndis802_11AuthModeOWE)
+		KeyDescVer = KEY_DESC_NOT_DEFINED;
+	else
+#endif
 	/* Key Descriptor Version (bits 0-2) specifies the key descriptor version type*/
 #ifdef DOT11R_FT_SUPPORT
 	if (IS_FT_RSN_STA(pEntry))
 	{
 		/* Todo-AlbertY : use AKM to detemine which Descriptor version is used */
-	
+
 		/* All EAPOL-Key frames to and from a STA when the negotiated */
 		/* AKM is 00-0F-AC:3 or 00-0F-AC:4.*/
-		KeyDescVer = KEY_DESC_EXT;		
+		KeyDescVer = KEY_DESC_EXT;
 	}
 	else
 #endif /* DOT11R_FT_SUPPORT */
@@ -4969,63 +5683,67 @@ VOID	ConstructEapolMsg(
 
 	/* Fill key IV - WPA2 as 0, WPA1 as random*/
 	if (!bWPA2 && (MsgType == EAPOL_GROUP_MSG_1))
-	{		
+	{
 		/* Suggest IV be random number plus some number,*/
-		NdisMoveMemory(pMsg->KeyDesc.KeyIv, &KeyNonce[16], LEN_KEY_DESC_IV);		
-        pMsg->KeyDesc.KeyIv[15] += 2;		
+		NdisMoveMemory(pMsg->KeyDesc.KeyIv, &KeyNonce[16], LEN_KEY_DESC_IV);
+        pMsg->KeyDesc.KeyIv[15] += 2;
 	}
-	
+
     /* Fill Key RSC field        */
     /* It contains the RSC for the GTK being installed.*/
 	if ((MsgType == EAPOL_PAIR_MSG_3 && bWPA2) || (MsgType == EAPOL_GROUP_MSG_1))
-	{		
+	{
         NdisMoveMemory(pMsg->KeyDesc.KeyRsc, TxRSC, 6);
 	}
 
 	/* Clear Key MIC field for MIC calculation later   */
     NdisZeroMemory(pMsg->KeyDesc.KeyMic, LEN_KEY_DESC_MIC);
-	
+
 	ConstructEapolKeyData(pEntry,
-						  GroupKeyWepStatus, 
+						  GroupKeyWepStatus,
 						  KeyDescVer,
-						  MsgType, 
-						  DefaultKeyIdx, 
+						  MsgType,
+						  DefaultKeyIdx,
 						  GTK,
 						  RSNIE,
 						  RSNIE_Len,
 						  pMsg);
- 
+
 	/* Calculate MIC and fill in KeyMic Field except Pairwise Msg 1.*/
 	if (MsgType != EAPOL_PAIR_MSG_1)
 	{
-		CalculateMIC(KeyDescVer, pEntry->PTK, pMsg);
+		CalculateMIC(KeyDescVer, pEntry->PTK,
+#ifdef CONFIG_OWE_SUPPORT
+			pEntry->AuthMode, pEntry->key_deri_alg,
+#endif
+			pMsg);
 	}
 
-	DBGPRINT(RT_DEBUG_TRACE, ("===> ConstructEapolMsg for %s %s\n", ((bWPA2) ? "WPA2" : "WPA"), GetEapolMsgType(MsgType)));
-	DBGPRINT(RT_DEBUG_TRACE, ("	     Body length = %d \n", CONV_ARRARY_TO_UINT16(pMsg->Body_Len)));
-	DBGPRINT(RT_DEBUG_TRACE, ("	     Key length  = %d \n", CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyLength)));
+	DBGPRINT(RT_DEBUG_INFO, ("===> ConstructEapolMsg for %s %s\n", ((bWPA2) ? "WPA2" : "WPA"), GetEapolMsgType(MsgType)));
+	DBGPRINT(RT_DEBUG_INFO, ("	     Body length = %d \n", CONV_ARRARY_TO_UINT16(pMsg->Body_Len)));
+	DBGPRINT(RT_DEBUG_INFO, ("	     Key length  = %d \n", CONV_ARRARY_TO_UINT16(pMsg->KeyDesc.KeyLength)));
 
 
 }
 
 /*
 	========================================================================
-	
+
 	Routine Description:
-		Construct the Key Data field of EAPoL message 
+		Construct the Key Data field of EAPoL message
 
 	Arguments:
 		pAd			Pointer	to our adapter
 		Elem		Message body
-		
+
 	Return Value:
 		None
-		
+
 	Note:
-		
+
 	========================================================================
 */
-VOID	ConstructEapolKeyData(
+VOID ConstructEapolKeyData(
 	IN	PMAC_TABLE_ENTRY	pEntry,
 	IN	UCHAR			GroupKeyWepStatus,
 	IN	UCHAR			keyDescVer,
@@ -5036,32 +5754,37 @@ VOID	ConstructEapolKeyData(
 	IN	UCHAR			RSNIE_LEN,
 	OUT PEAPOL_PACKET   pMsg)
 {
-	UCHAR		*mpool, *Key_Data, *eGTK;  	  
+	UCHAR		*mpool = NULL, *Key_Data, *eGTK;
 	ULONG		data_offset;
 	BOOLEAN		bWPA2Capable = FALSE;
 	BOOLEAN		GTK_Included = FALSE;
 #ifdef DOT11R_FT_SUPPORT
-#if defined(CONFIG_APSTA_MIXED_SUPPORT) || defined(CONFIG_STA_SUPPORT) 
 	PRTMP_ADAPTER	pAd = pEntry->pAd;
-#endif 
 #endif /* DOT11R_FT_SUPPORT */
 
 	/* Choose WPA2 or not*/
-	if ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) || 
-		(pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK))
+	if ((pEntry->AuthMode == Ndis802_11AuthModeWPA2) ||
+		(pEntry->AuthMode == Ndis802_11AuthModeWPA2PSK)
+#ifdef DOT11_SAE_SUPPORT
+		|| (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK)
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+		|| (pEntry->AuthMode == Ndis802_11AuthModeOWE)
+#endif
+		)
 		bWPA2Capable = TRUE;
 
-	if (MsgType == EAPOL_PAIR_MSG_1 || 
-		MsgType == EAPOL_PAIR_MSG_4 || 
+	if (MsgType == EAPOL_PAIR_MSG_1 ||
+		MsgType == EAPOL_PAIR_MSG_4 ||
 		MsgType == EAPOL_GROUP_MSG_2)
 		return;
- 
+
 	/* allocate memory pool*/
 	os_alloc_mem(NULL, (PUCHAR *)&mpool, 1500);
 
     if (mpool == NULL)
 		return;
-        
+
 	/* eGTK Len = 512 */
 	eGTK = (UCHAR *) ROUND_UP(mpool, 4);
 	/* Key_Data Len = 512 */
@@ -5167,49 +5890,66 @@ VOID	ConstructEapolKeyData(
 	if (IS_FT_RSN_STA(pEntry) && bWPA2Capable &&
 		((MsgType == EAPOL_PAIR_MSG_2) || (MsgType == EAPOL_PAIR_MSG_3)))
 	{
-		/*	Encapsulate FTIE. The MDIE shall be the same 
-			as those provided in the AP's (Re)association Response frame. */	
+		/*	Encapsulate FTIE. The MDIE shall be the same
+			as those provided in the AP's (Re)association Response frame. */
 #ifdef CONFIG_AP_SUPPORT
 		IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
 		{
 			NdisMoveMemory(&Key_Data[data_offset], pEntry->InitialFTIE, pEntry->InitialFTIE_Len);
-			data_offset += pEntry->InitialFTIE_Len;			
+			data_offset += pEntry->InitialFTIE_Len;
 		}
 #endif /* CONFIG_AP_SUPPORT */
-#ifdef CONFIG_STA_SUPPORT
-		IF_DEV_CONFIG_OPMODE_ON_STA(pAd)
-		{
-			NdisMoveMemory(&Key_Data[data_offset], pAd->MlmeAux.InitialFTIE, pAd->MlmeAux.InitialFTIE_Len);
-			data_offset += pAd->MlmeAux.InitialFTIE_Len;			
-		}
-#endif /* CONFIG_STA_SUPPORT */
 
+#ifdef CONFIG_AP_SUPPORT
+		IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
+		{
+			if (MsgType == EAPOL_PAIR_MSG_3 && bWPA2Capable)
+			{
+				/* Encapsulate TIE[ReassociationDeadline] */
+				FT_InsertTimeoutIntervalIE(pAd,
+									   &Key_Data[data_offset],
+									   (PULONG)&data_offset,
+									   REASSOC_DEADLINE_INTERVAL,
+									   FT_REASSOC_DEADLINE);
+
+				/* Encapsulate TIM[KeyLifetime] */
+				FT_InsertTimeoutIntervalIE(pAd,
+							   &Key_Data[data_offset],
+							   (PULONG)&data_offset,
+							   KEY_LIFETIME_INTERVAL,
+							   (pAd->ApCfg.MBSSID[pEntry->func_tb_idx].PMKCachePeriod/OS_HZ));
+			}
+		}
+#endif /* CONFIG_AP_SUPPORT */
 	}
 #endif /* DOT11R_FT_SUPPORT */
 
 
-	/* If the Encrypted Key Data subfield (of the Key Information field) 
+	/* If the Encrypted Key Data subfield (of the Key Information field)
 	   is set, the entire Key Data field shall be encrypted. */
 	/* This whole key-data field shall be encrypted if a GTK is included.*/
 	/* Encrypt the data material in key data field with KEK*/
 	if (GTK_Included)
 	{
 		/*hex_dump("GTK_Included", Key_Data, data_offset);*/
-	
+
 		if (
 #ifdef DOT11R_FT_SUPPORT
 			(keyDescVer == KEY_DESC_EXT) ||
 #endif /* DOT11R_FT_SUPPORT */
 #ifdef DOT11W_PMF_SUPPORT
                         (keyDescVer == KEY_DESC_EXT) ||
-#endif /* DOT11R_FT_SUPPORT */
+#endif /* DOT11W_PMF_SUPPORT */
 #ifdef CONFIG_HOTSPOT_R2
-			(keyDescVer == KEY_DESC_OSEN) ||
+            (keyDescVer == KEY_DESC_OSEN) ||
 #endif /* CONFIG_HOTSPOT_R2 */
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+			(keyDescVer == KEY_DESC_NOT_DEFINED) ||
+#endif
 			(keyDescVer == KEY_DESC_AES))
 		{
 			UCHAR 	remainder = 0;
-			UCHAR	pad_len = 0;			
+			UCHAR	pad_len = 0;
 			UINT	wrap_len =0;
 
 			/* Key Descriptor Version 2 or 3: AES key wrap, defined in IETF RFC 3394, */
@@ -5264,33 +6004,40 @@ VOID	ConstructEapolKeyData(
 
 /*
 	========================================================================
-	
+
 	Routine Description:
 		Calcaulate MIC. It is used during 4-ways handsharking.
 
 	Arguments:
-		pAd				-	pointer to our pAdapter context	
-    	PeerWepStatus	-	indicate the encryption type    			 
-		
+		pAd				-	pointer to our pAdapter context
+    	PeerWepStatus	-	indicate the encryption type
+
 	Return Value:
 
 	Note:
-	 The EAPOL-Key MIC is a MIC of the EAPOL-Key frames, 
-	 from and including the EAPOL protocol version field 
-	 to and including the Key Data field, calculated with 
+	 The EAPOL-Key MIC is a MIC of the EAPOL-Key frames,
+	 from and including the EAPOL protocol version field
+	 to and including the Key Data field, calculated with
 	 the Key MIC field set to 0.
-		
+
 	========================================================================
 */
-VOID	CalculateMIC(
-	IN	UCHAR			KeyDescVer,	
-	IN	UCHAR			*PTK,
-	OUT PEAPOL_PACKET   pMsg)
+VOID CalculateMIC(
+	IN UCHAR KeyDescVer,
+	IN UCHAR *PTK,
+#ifdef CONFIG_OWE_SUPPORT
+	IN NDIS_802_11_AUTHENTICATION_MODE StaAuthMode,
+	IN UINT8 key_deri_alg,
+#endif
+	OUT PEAPOL_PACKET pMsg)
 {
     UCHAR   *OutBuffer;
 	ULONG	FrameLen = 0;
 	UCHAR	mic[LEN_KEY_DESC_MIC];
 	UCHAR	digest[80];
+#ifdef CONFIG_OWE_SUPPORT
+	UINT8 mic_len = LEN_KEY_DESC_MIC;
+#endif
 
 	/* allocate memory for MIC calculation*/
 	os_alloc_mem(NULL, (PUCHAR *)&OutBuffer, 512);
@@ -5318,23 +6065,96 @@ VOID	CalculateMIC(
 	{
 		RT_HMAC_MD5(PTK, LEN_PTK_KCK, OutBuffer, FrameLen, mic, MD5_DIGEST_SIZE);
 	}
-	else if ((KeyDescVer == KEY_DESC_EXT) || (KeyDescVer == KEY_DESC_OSEN))	
-	{
+#ifdef CONFIG_OWE_SUPPORT
+	else if ((KeyDescVer == KEY_DESC_NOT_DEFINED) &&
+		(StaAuthMode == Ndis802_11AuthModeOWE) &&
+		(key_deri_alg == SEC_KEY_DERI_SHA256)) {
+		RT_HMAC_SHA256(PTK, LEN_PTK_KCK, OutBuffer, FrameLen, mic, LEN_KEY_DESC_MIC);
+		mic_len = LEN_KEY_DESC_MIC;
+	} else if ((KeyDescVer == KEY_DESC_NOT_DEFINED) &&
+		(StaAuthMode == Ndis802_11AuthModeOWE) &&
+		(key_deri_alg == SEC_KEY_DERI_SHA384)) {
+		/*TODO: OWE SHA521*/
+		RT_HMAC_SHA384(PTK, LEN_PTK_KCK_SHA384, OutBuffer, FrameLen, mic, LEN_KEY_DESC_MIC_SHA384);
+		mic_len = LEN_KEY_DESC_MIC_SHA384;
+	}
+#endif
+	else if ((KeyDescVer == KEY_DESC_EXT) || (KeyDescVer == KEY_DESC_OSEN)
+#ifdef DOT11_SAE_SUPPORT
+		|| (KeyDescVer == KEY_DESC_NOT_DEFINED)
+#endif
+		) {
 		UINT	mlen = AES_KEY128_LENGTH;
 		AES_CMAC(OutBuffer, FrameLen, PTK, LEN_PTK_KCK, mic, &mlen);
-	}        
+	}
 
 	/* store the calculated MIC*/
+#ifndef CONFIG_OWE_SUPPORT
 	NdisMoveMemory(pMsg->KeyDesc.KeyMic, mic, LEN_KEY_DESC_MIC);
+#else
+	NdisMoveMemory(pMsg->KeyDesc.KeyMic, mic, mic_len);
+#endif
 
 	os_free_mem(NULL, OutBuffer);
 }
 
-UCHAR	RTMPExtractKeyIdxFromIVHdr(	
-	IN	PUCHAR			pIV,
-	IN	UINT8			CipherAlg)
+
+/* For TKIP frame, calculate the MIC value */
+BOOLEAN rtmp_chk_tkip_mic(RTMP_ADAPTER *pAd, MAC_TABLE_ENTRY *pEntry, RX_BLK *pRxBlk)
 {
-	UCHAR	keyIdx = 0xFF;
+	HEADER_802_11 *pHeader = pRxBlk->pHeader;
+	UCHAR *pData = pRxBlk->pData;
+	USHORT DataSize = pRxBlk->DataSize;
+	UCHAR UserPriority = pRxBlk->UserPriority;
+	PCIPHER_KEY pWpaKey;
+	UCHAR *pDA, *pSA;
+
+	if ((pHeader->FC.FrDs == 1) && (pHeader->FC.ToDs == 1)) {
+		pDA = pHeader->Addr3;
+		pSA = (PUCHAR)pHeader + sizeof(HEADER_802_11);
+	}
+	else if ((pHeader->FC.FrDs == 1) && (pHeader->FC.ToDs == 0)) {
+		pDA = pHeader->Addr1;
+		pSA = pHeader->Addr3;
+	} else if ((pHeader->FC.FrDs == 0) && (pHeader->FC.ToDs == 1)) {
+		pDA = pHeader->Addr3;
+		pSA = pHeader->Addr2;
+	} else {
+		/* FrDS = 0; ToDS = 0 => IBSS, Non-AP to Non-AP in BSS */
+		pDA = pHeader->Addr1;
+		pSA = pHeader->Addr2;
+	}
+
+	pWpaKey = &pEntry->PairwiseKey;
+	if (RTMPTkipCompareMICValue(pAd,
+								pData,
+								pDA,
+								pSA,
+								pWpaKey->RxMic,
+								UserPriority,
+								DataSize) == FALSE)
+	{
+		DBGPRINT_RAW(RT_DEBUG_ERROR, ("Rx MIC Value error 2\n"));
+
+
+#ifdef CONFIG_AP_SUPPORT
+		if (RX_BLK_TEST_FLAG(pRxBlk, fRX_STA))
+		{
+			RTMP_HANDLE_COUNTER_MEASURE(pAd, pEntry);
+		}
+#endif /* CONFIG_AP_SUPPORT */
+
+		RELEASE_NDIS_PACKET(pAd, pRxBlk->pRxPacket, NDIS_STATUS_FAILURE);
+		return FALSE;
+	}
+
+	return TRUE;
+}
+
+
+UCHAR RTMPExtractKeyIdxFromIVHdr(UCHAR *pIV, UINT8 CipherAlg)
+{
+	UCHAR keyIdx = 0xFF;
 
 	/* extract the key index from IV header */
 	switch (CipherAlg)
@@ -6014,19 +6834,23 @@ VOID WPAInstallPairwiseKey(
 	PMAC_TABLE_ENTRY	pEntry,
 	BOOLEAN				bAE)
 {
-    NdisZeroMemory(&pEntry->PairwiseKey, sizeof(CIPHER_KEY));   
+    NdisZeroMemory(&pEntry->PairwiseKey, sizeof(CIPHER_KEY));
 
 	/* Assign the pairwise cipher algorithm	*/
-    if (pEntry->WepStatus == Ndis802_11TKIPEnable)
-        pEntry->PairwiseKey.CipherAlg = CIPHER_TKIP;
-    else if (pEntry->WepStatus == Ndis802_11AESEnable)
-        pEntry->PairwiseKey.CipherAlg = CIPHER_AES;
+	if (pEntry->WepStatus == Ndis802_11TKIPEnable)
+		pEntry->PairwiseKey.CipherAlg = CIPHER_TKIP;
+	else if (pEntry->WepStatus == Ndis802_11AESEnable)
+		pEntry->PairwiseKey.CipherAlg = CIPHER_AES;
+#ifdef CONFIG_OWE_SUPPORT
+	else if (pEntry->AuthMode == Ndis802_11AuthModeOWE && pEntry->key_deri_alg == SEC_KEY_DERI_SHA256)
+		pEntry->PairwiseKey.CipherAlg = CIPHER_AES;
+#endif
 	else
 	{
-		DBGPRINT(RT_DEBUG_ERROR, ("%s : fails (wcid-%d)\n", 
-					__FUNCTION__, pEntry->wcid));	
+		DBGPRINT(RT_DEBUG_ERROR, ("%s : fails (wcid-%d)\n",
+					__FUNCTION__, pEntry->wcid));
 		return;
-	}	
+	}
 
 	/* Assign key material and its length */
     pEntry->PairwiseKey.KeyLen = LEN_TK;
@@ -6230,101 +7054,99 @@ VOID RTMPSetWcidSecurityInfo(
 }
 
 
-#ifdef WPA_SUPPLICANT_SUPPORT
-#define	LENGTH_EAP_H    4
-/* If the received frame is EAP-Packet ,find out its EAP-Code (Request(0x01), Response(0x02), Success(0x03), Failure(0x04)). */
-INT WpaCheckEapCode(
-	IN RTMP_ADAPTER *pAd,
-	IN UCHAR *pFrame,
-	IN USHORT FrameLen,
-	IN USHORT OffSet)
+#ifdef CONFIG_OWE_SUPPORT
+
+
+VOID HKDF_expand_sha384(IN UCHAR *secret,
+			IN INT secret_len,
+			IN UCHAR *info,
+			IN INT info_len,
+			OUT UCHAR *output,
+			INT output_Len)
 {
-	
-	PUCHAR	pData;
-	INT	result = 0;
-		
-	if( FrameLen < OffSet + LENGTH_EAPOL_H + LENGTH_EAP_H ) 
-		return result;
-		
-	pData = pFrame + OffSet;		/* skip offset bytes */
- 	
-	if(*(pData+1) == EAPPacket) 	/* 802.1x header - Packet Type */
-	{
-		 result = *(pData+4);		/* EAP header - Code */
-	}
+	UCHAR T[SHA384_DIGEST_SIZE];
+	UCHAR iter = 1;
+	const unsigned char *addr[3];
+	UINT len[3];
+	UINT pos, clen;
 
-	return result;
-}
+	addr[0] = T;
+	len[0] = SHA384_DIGEST_SIZE;
+	addr[1] = info;
+	len[1] = info_len;
+	addr[2] = &iter;
+	len[2] = 1;
 
-#endif /* WPA_SUPPLICANT_SUPPORT */
+	RT_HMAC_SHA384_VECTOR(secret, secret_len, 2, &addr[1], &len[1], T, SHA384_DIGEST_SIZE);
 
-/** from wpa_supplicant
- * inc_byte_array - Increment arbitrary length byte array by one
- * @counter: Pointer to byte array
- * @len: Length of the counter in bytes
- *
- * This function increments the last byte of the counter by one and continues
- * rolling over to more significant bytes if the byte was incremented from
- * 0xff to 0x00.
- */
-void inc_byte_array(UCHAR *counter, int len)
-{
-	int pos = len - 1;
-	while (pos >= 0) {
-		counter[pos]++;
-		if (counter[pos] != 0)
+	pos = 0;
+	for (;;) {
+		clen = output_Len - pos;
+		if (clen > SHA384_DIGEST_SIZE)
+			clen = SHA384_DIGEST_SIZE;
+		memcpy(output + pos, T, clen);
+		pos += clen;
+
+		if (pos == output_Len)
 			break;
-		pos--;
+
+		if (iter == 255) {
+			os_zero_mem(output, output_Len);
+			os_zero_mem(T, SHA384_DIGEST_SIZE);
+			return;
+		}
+		iter++;
+
+		RT_HMAC_SHA384_VECTOR(secret, secret_len, 3, addr, len, T, SHA384_DIGEST_SIZE);
 	}
+
+	os_zero_mem(T, SHA384_DIGEST_SIZE);
 }
 
-#ifdef RT_CFG80211_SUPPORT
-BOOLEAN RTMPIsValidIEs(UCHAR *Ies, INT32 Len)
+VOID HKDF_expand_sha256(IN UCHAR *secret,
+			IN INT secret_len,
+			IN UCHAR *info,
+			IN INT info_len,
+			OUT UCHAR *output,
+			INT output_Len)
 {
-    /* Validate if the IE is in correct format. */
-    INT32 Pos = 0;
-    INT32 IeLen = 0;
-    while (Pos < Len)
-    {
-        if ((IeLen = (INT32)(Ies[Pos+1]) + 2) < 0)
-            return FALSE;
-        Pos += IeLen;
-    }
-    if (Pos == Len)
-        return TRUE;
-    else
-        return FALSE;
-}
+	UCHAR T[SHA256_DIGEST_SIZE];
+	UCHAR iter = 1;
+	const unsigned char *addr[3];
+	UINT len[3];
+	UINT pos, clen;
 
-/* Find specific IE Id in a buffer containing multiple IEs */
-const UCHAR *RTMPFindIE(UCHAR Eid, const UCHAR *Ies, INT32 Len)
-{
-	while (Len > 2 && Ies[0] != Eid) {
-		Len -= Ies[1] + 2;
-		Ies += Ies[1] + 2;
+	addr[0] = T;
+	len[0] = SHA256_DIGEST_SIZE;
+	addr[1] = info;
+	len[1] = info_len;
+	addr[2] = &iter;
+	len[2] = 1;
+
+	RT_HMAC_SHA256_VECTOR(secret, secret_len, 2, &addr[1], &len[1], T, SHA256_DIGEST_SIZE);
+
+	pos = 0;
+	for (;;) {
+		clen = output_Len - pos;
+		if (clen > SHA256_DIGEST_SIZE)
+			clen = SHA256_DIGEST_SIZE;
+		memcpy(output + pos, T, clen);
+		pos += clen;
+
+		if (pos == output_Len)
+			break;
+
+		if (iter == 255) {
+			os_zero_mem(output, output_Len);
+			os_zero_mem(T, SHA256_DIGEST_SIZE);
+			return;
+		}
+		iter++;
+
+		RT_HMAC_SHA256_VECTOR(secret, secret_len, 3, addr, len, T, SHA256_DIGEST_SIZE);
 	}
-	if (Len < 2)
-		return NULL;
-	if (Len < 2 + Ies[1])
-		return NULL;
-	return Ies;
+
+	os_zero_mem(T, SHA256_DIGEST_SIZE);
 }
 
-/* Find WPS IE Id in a buffer containing multiple IEs */
-const UCHAR *RTMPFindWPSIE(const UCHAR *Ies, INT32 Len)
-{
-    const UCHAR *Ptr = Ies;
-    UCHAR WPSOUI[]={0x00, 0x50, 0xf2, 0x04};
-    if (!Ies || ! Len)
-        return NULL;
-    while ((Ptr = RTMPFindIE(WLAN_EID_VENDOR_SPECIFIC, Ptr, Len-(Ptr-Ies))) != NULL)
-    {
-        if (!NdisCmpMemory(Ptr+2, WPSOUI, 4))
-            break;
-        Ptr += Ptr[1] + 2;
-    }
-    return Ptr;
-}
-#endif /* RT_CFG80211_SUPPORT */
-
-
+#endif

@@ -205,10 +205,35 @@ typedef struct _CIPHER_KEY {
 	UCHAR RxTsc[16];	/* TSC value. Change it from 48bit to 128bit */
 	UCHAR CipherAlg;	/* 0:none, 1:WEP64, 2:WEP128, 3:TKIP, 4:AES, 5:CKIP64, 6:CKIP128 */
 	UCHAR KeyLen;		/* Key length for each key, 0: entry is invalid */
-#ifdef CONFIG_STA_SUPPORT
-	UCHAR BssId[6];
-#endif				/* CONFIG_STA_SUPPORT */
 	UCHAR Type;		/* Indicate Pairwise/Group when reporting MIC error */
 } CIPHER_KEY, *PCIPHER_KEY;
+
+typedef struct _CMD_802_11_KEY {
+    UINT8      ucAddRemove;
+    UINT8      ucTxKey;   /* 1 : Tx key */
+    UINT8      ucKeyType; /* 0 : group Key, 1 : Pairwise key */
+    UINT8      ucIsAuthenticator; /* 1 : authenticator */
+    UINT8      aucPeerAddr[6];
+    UINT8      ucBssIndex; /* the BSS index */
+    UINT8      ucAlgorithmId;
+    UINT8      ucKeyId;
+    UINT8      ucKeyLen;
+    UINT8      ucWlanIndex;
+    UINT8      ucReverved;
+    UINT8      aucKeyMaterial[32];
+    UINT8      aucKeyRsc[16];
+} CMD_802_11_KEY, *P_CMD_802_11_KEY;
+#ifdef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
+enum RSN_FIELD {
+	RSN_FIELD_NONE = 0,
+	RSN_FIELD_GROUP_CIPHER,
+	RSN_FIELD_PAIRWISE_CIPHER,
+	RSN_FIELD_AKM,
+	RSN_FIELD_RSN_CAP,
+	RSN_FIELD_PMKID,
+	RSN_FIELD_GROUP_MGMT_CIPHER,
+	RSN_FIELD_EXTENSIBLE_ELE
+};
+#endif
 
 #endif /* WPA_CMM_H */

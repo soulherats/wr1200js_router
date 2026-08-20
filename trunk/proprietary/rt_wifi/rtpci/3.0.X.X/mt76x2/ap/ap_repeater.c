@@ -267,14 +267,24 @@ VOID RTMPInsertRepeaterEntry(
 	pReptCliEntry->AssocReqCnt = 0;
 	pReptCliEntry->CliTriggerTime = 0;
 	pReptCliEntry->pNext = NULL;
+	pReptCliEntry->wdev = &pAd->ApCfg.ApCliTab[apidx].wdev;/*sync from 7615*/
 	pReptCliMap->pReptCliEntry = pReptCliEntry;
+
+#ifdef APCLI_SAE_SUPPORT
+	pReptCliEntry->sae_cfg_group = pAd->ApCfg.ApCliTab[pReptCliEntry->MatchApCliIdx].sae_cfg_group;
+#endif
+#ifdef APCLI_OWE_SUPPORT
+	pReptCliEntry->curr_owe_group = pAd->ApCfg.ApCliTab[pReptCliEntry->MatchApCliIdx].curr_owe_group;
+#endif
+
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	NdisAllocateSpinLock(pAd, &pReptCliEntry->SavedPMK_lock);
+#endif
+
 	pReptCliMap->pNext = NULL;
 
 	COPY_MAC_ADDR(pReptCliEntry->OriginalAddress, pAddr);
 	COPY_MAC_ADDR(tempMAC, pAddr);
-#ifdef SMART_MESH
-	NdisZeroMemory(pAd->vMacAddrPrefix,sizeof(pAd->vMacAddrPrefix));
-#endif /* SMART_MESH */
 
 	if (pAd->ApCfg.MACRepeaterOuiMode == 1)
 	{
@@ -370,18 +380,24 @@ VOID RTMPRemoveRepeaterEntry(
 	REPEATER_CLIENT_ENTRY_MAP *pMapEntry, *pPrevMapEntry, *pProbeMapEntry;
 	BOOLEAN bVaild;
 
-	DBGPRINT(RT_DEBUG_OFF, (" %s. apIdx=%d CliIdx=%d\n", __FUNCTION__,apIdx,CliIdx));
+	DBGPRINT(RT_DEBUG_ERROR, (" %s.\n", __FUNCTION__));
 
 	RTMPRemoveRepeaterAsicEntry(pAd, CliIdx);
 
 	NdisAcquireSpinLock(&pAd->ApCfg.ReptCliEntryLock);
 	pEntry = &pAd->ApCfg.ApCliTab[apIdx].RepeaterCli[CliIdx];
 
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	NdisFreeSpinLock(&pEntry->SavedPMK_lock);
+#endif
+
 	bVaild = TRUE;
+
 	HashIdx = MAC_ADDR_HASH_INDEX(pEntry->CurrentAddress);
 
 	pPrevEntry = NULL;
 	pProbeEntry = pAd->ApCfg.ReptCliHash[HashIdx];
+
 	ASSERT(pProbeEntry);
 
 	if (pProbeEntry == NULL)
@@ -482,8 +498,9 @@ MAC_TABLE_ENTRY *RTMPInsertRepeaterMacEntry(
 	int i;
 	MAC_TABLE_ENTRY *pEntry = NULL, *pCurrEntry;
 	BOOLEAN Cancelled;
-
-	/* if FULL, return*/
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	MAC_TABLE_ENTRY *pre_mac_entry;
+#endif
 	if (pAd->MacTab.Size >= MAX_LEN_OF_MAC_TABLE)
 		return NULL;
 
@@ -542,51 +559,96 @@ MAC_TABLE_ENTRY *RTMPInsertRepeaterMacEntry(
 		pEntry->RSNIE_Len = 0;
 		NdisZeroMemory(pEntry->R_Counter, sizeof(pEntry->R_Counter));
 		pEntry->ReTryCounter = PEER_MSG1_RETRY_TIMER_CTR;
-		pEntry->apidx = (apIdx - MIN_NET_DEVICE_FOR_APCLI);
-		pEntry->pMbss = &pAd->ApCfg.MBSSID[pEntry->apidx];
+		pEntry->func_tb_idx = (apIdx - MIN_NET_DEVICE_FOR_APCLI);
 
-		pEntry->AuthMode = pAd->ApCfg.ApCliTab[pEntry->apidx].wdev.AuthMode;
-		pEntry->WepStatus = pAd->ApCfg.ApCliTab[pEntry->apidx].wdev.WepStatus;
-		pEntry->wdev_idx = pEntry->apidx;
+		if (IS_ENTRY_APCLI(pEntry))
+			pEntry->func_tb_idx = (apIdx - MIN_NET_DEVICE_FOR_APCLI);
 
-		if (pEntry->AuthMode < Ndis802_11AuthModeWPA)
+		pEntry->pMbss = NULL;
+
+#ifdef APCLI_SUPPORT
+		if (IS_ENTRY_APCLI(pEntry))
 		{
-			pEntry->WpaState = AS_NOTUSE;
-			pEntry->PrivacyFilter = Ndis802_11PrivFilterAcceptAll;
+
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+			pre_mac_entry =
+				&pAd->ApCfg.ApCliTab[pEntry->func_tb_idx].pre_mac_entry;
+
+			if (pAd->ApCfg.ApCliTab[pEntry->func_tb_idx].wdev.AuthMode == Ndis802_11AuthModeOWE ||
+				pAd->ApCfg.ApCliTab[pEntry->func_tb_idx].wdev.AuthMode == Ndis802_11AuthModeWPA3PSK) {
+				pEntry->AuthMode = pre_mac_entry->AuthMode;
+				pEntry->WepStatus = pre_mac_entry->WepStatus;
+#ifdef APCLI_SAE_SUPPORT
+				if (pAd->ApCfg.ApCliTab[pEntry->func_tb_idx].wdev.AuthMode
+					== Ndis802_11AuthModeWPA3PSK)
+					NdisMoveMemory(pEntry->PMK, pre_mac_entry->PMK, LEN_PMK);
+#endif
+				pEntry->pmk_cache = pre_mac_entry->pmk_cache;
+				pEntry->pmkid = pre_mac_entry->pmk_cache;
+#ifdef APCLI_OWE_SUPPORT
+				pEntry->need_process_ecdh_ie = pre_mac_entry->need_process_ecdh_ie;
+				pEntry->key_deri_alg = pre_mac_entry->key_deri_alg;
+				NdisMoveMemory(&pEntry->owe,
+					&pre_mac_entry->owe,
+					sizeof(OWE_INFO));
+				NdisMoveMemory(&pEntry->ecdh_ie,
+					&pre_mac_entry->ecdh_ie,
+					sizeof(EXT_ECDH_PARAMETER_IE));
+#endif
+			} else
+#endif
+			{
+				pEntry->AuthMode = pAd->ApCfg.ApCliTab[pEntry->func_tb_idx].wdev.AuthMode;
+				pEntry->WepStatus = pAd->ApCfg.ApCliTab[pEntry->func_tb_idx].wdev.WepStatus;
+			}
+
+			if (pEntry->AuthMode < Ndis802_11AuthModeWPA)
+			{
+				pEntry->WpaState = AS_NOTUSE;
+				pEntry->PrivacyFilter = Ndis802_11PrivFilterAcceptAll;
+			}
+			else
+			{
+				pEntry->WpaState = AS_PTKSTART;
+				pEntry->PrivacyFilter = Ndis802_11PrivFilter8021xWEP;
+			}
 		}
-		else
-		{
-			pEntry->WpaState = AS_PTKSTART;
-			pEntry->PrivacyFilter = Ndis802_11PrivFilter8021xWEP;
-		}
+#endif /* APCLI_SUPPORT */	
 
 		pEntry->GTKState = REKEY_NEGOTIATING;
 		pEntry->PairwiseKey.KeyLen = 0;
 		pEntry->PairwiseKey.CipherAlg = CIPHER_NONE;
-		pEntry->PortSecured = WPA_802_1X_PORT_NOT_SECURED;
+		pAd->MacTab.tr_entry[i].PortSecured = WPA_802_1X_PORT_NOT_SECURED;
+		//pEntry->PortSecured = WPA_802_1X_PORT_NOT_SECURED;
 
 		pEntry->PMKID_CacheIdx = ENTRY_NOT_FOUND;
 		COPY_MAC_ADDR(pEntry->Addr, pAddr);
-		//COPY_MAC_ADDR(pEntry->HdrAddr1, pAddr);
-		//COPY_MAC_ADDR(pEntry->HdrAddr2, pAd->ApCfg.ApCliTab[pEntry->apidx].CurrentAddress);
-		//COPY_MAC_ADDR(pEntry->HdrAddr3, pAddr);
-		COPY_MAC_ADDR(pEntry->bssid, pAddr);
+
+#ifdef APCLI_SUPPORT
+		if (IS_ENTRY_APCLI(pEntry))
+		{
+			COPY_MAC_ADDR(pEntry->bssid, pAddr);
+		}
+#endif // APCLI_SUPPORT //
 
 		pEntry->Sst = SST_NOT_AUTH;
 		pEntry->AuthState = AS_NOT_AUTH;
-		pEntry->Aid = (USHORT)i;  /*0;*/
+		pEntry->Aid = (USHORT)i;
 		pEntry->CapabilityInfo = 0;
 		pEntry->PsMode = PWR_ACTIVE;
-		pEntry->PsQIdleCount = 0;
+		pAd->MacTab.tr_entry[i].PsQIdleCount = 0;
+		pAd->MacTab.tr_entry[i].PsTokenFlag = 0;
+		//pEntry->PsQIdleCount = 0;
 		pEntry->NoDataIdleCount = 0;
 		pEntry->AssocDeadLine = MAC_TABLE_ASSOC_TIMEOUT;
 		pEntry->ContinueTxFailCnt = 0;
 		pEntry->TimeStamp_toTxRing = 0;
-		InitializeQueueHeader(&pEntry->PsQueue);
-
-#ifdef PS_ENTRY_MAITENANCE
-		pEntry->continuous_ps_count = 0;
-#endif /* PS_ENTRY_MAITENANCE */
+		// TODO: shiang-usw,  remove upper setting becasue we need to migrate to tr_entry!
+		pAd->MacTab.tr_entry[i].PsMode = PWR_ACTIVE;
+		pAd->MacTab.tr_entry[i].NoDataIdleCount = 0;
+		pAd->MacTab.tr_entry[i].ContinueTxFailCnt = 0;
+		pAd->MacTab.tr_entry[i].LockEntryTx = FALSE;
+		pAd->MacTab.tr_entry[i].TimeStamp_toTxRing = 0;
 
 		pAd->MacTab.Size ++;
 
@@ -1051,4 +1113,3 @@ INT	Show_Repeater_Cli_Dump_Proc(
 	return TRUE;	
 }
 #endif /* MAC_REPEATER_SUPPORT */
-

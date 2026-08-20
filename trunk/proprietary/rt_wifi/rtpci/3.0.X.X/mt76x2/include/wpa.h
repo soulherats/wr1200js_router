@@ -76,7 +76,7 @@
 	}                                                   \
 }
 
-#define IS_WPA_CAPABILITY(a)       (((a) >= Ndis802_11AuthModeWPA) && ((a) <= Ndis802_11AuthModeWPA1PSKWPA2PSK))
+#define IS_WPA_CAPABILITY(a)       (((a) >= Ndis802_11AuthModeWPA) && ((a) <= Ndis802_11AuthModeOWE))
 
 /* 	
 	WFA recommend to restrict the encryption type in 11n-HT mode.
@@ -387,6 +387,21 @@ VOID RTMPMakeRSNIE(
 	IN UINT WepStatus,
 	IN UCHAR apidx);
 
+#if defined(CONFIG_SECURITY_IMPROVEMENT_SUPPORT) || defined(APCLI_SECURITY_IMPROVEMENT_SUPPORT)
+BOOLEAN wpa_rsne_sanity(
+	IN PUCHAR rsnie_ptr,
+	IN UCHAR rsnie_len,
+	OUT UCHAR *end_field);
+#endif
+
+#if defined(CONFIG_OWE_SUPPORT) || defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+VOID WPAMakeEntryRSNIE(
+	IN PRTMP_ADAPTER pAd,
+	IN UINT AuthMode,
+	IN UINT WepStatus,
+	IN MAC_TABLE_ENTRY * pEntry);
+#endif
+
 VOID WPAInstallPairwiseKey(
 	PRTMP_ADAPTER pAd,
 	UINT8 BssIdx,
@@ -414,6 +429,10 @@ VOID RTMPSetWcidSecurityInfo(
 VOID CalculateMIC(
 	IN UCHAR KeyDescVer,
 	IN UCHAR *PTK,
+#ifdef CONFIG_OWE_SUPPORT
+	IN NDIS_802_11_AUTHENTICATION_MODE StaAuthMode,
+	IN UINT8 key_deri_alg,
+#endif
 	OUT PEAPOL_PACKET pMsg);
 
 BOOLEAN rtmp_chk_tkip_mic(RTMP_ADAPTER *pAd, MAC_TABLE_ENTRY *pEntry, RX_BLK *pRxBlk);
@@ -603,6 +622,25 @@ VOID CCMP_test_vector(
 	IN INT input);
 
 void inc_byte_array(UCHAR *counter, int len);
+
+#ifdef CONFIG_OWE_SUPPORT
+
+VOID HKDF_expand_sha384(IN UCHAR *secret,
+			IN INT secret_len,
+			IN UCHAR *info,
+			IN INT info_len,
+			OUT UCHAR *output,
+			INT output_Len);
+
+VOID HKDF_expand_sha256(IN UCHAR *secret,
+			IN INT secret_len,
+			IN UCHAR *info,
+			IN INT info_len,
+			OUT UCHAR *output,
+			INT output_Len);
+#define LEN_PMK_SHA512					64
+#define LEN_PMK_SHA384					48
+#endif
 
 #ifdef RT_CFG80211_SUPPORT
 BOOLEAN RTMPIsValidIEs(

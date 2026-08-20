@@ -565,6 +565,47 @@ SendAuth:
 		return;
 #endif /* BAND_STEERING */
 
+	#ifdef DOT11_SAE_SUPPORT
+	if ((Alg == AUTH_MODE_SAE) &&
+		(pAd->ApCfg.MBSSID[apidx].wdev.AuthMode == Ndis802_11AuthModeWPA3PSK ||
+			pAd->ApCfg.MBSSID[apidx].wdev.AuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK)) {
+		UCHAR *pmk;
+	#ifdef DOT11W_PMF_SUPPORT
+		if (pEntry) {
+			if ((CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_PMF_CAPABLE) == TRUE)
+				&& (pEntry->PortSecured == WPA_802_1X_PORT_SECURED)) {
+				APPeerAuthSimpleRspGenAndSend(pAd, pRcvHdr, Alg, Seq, MLME_ASSOC_REJ_TEMPORARILY, apidx);
+				PMF_MlmeSAQueryReq(pAd, pEntry);
+				return;
+			}
+		}
+	#endif /* DOT11W_PMF_SUPPORT */
+		sae_handle_auth(pAd, &pAd->SaeCfg, Elem->Msg, Elem->MsgLen,
+				pMbss->PSK, Seq, Status, &pmk);
+		if (pmk) {
+			if (!pEntry)
+				pEntry = MacTableInsertEntry(pAd, Addr2, &pAd->ApCfg.MBSSID[apidx].wdev, apidx, OPMODE_AP, TRUE);
+			if (pEntry) {
+				UCHAR pmkid[80];
+				NdisMoveMemory(pEntry->PMK, pmk, LEN_PMK);
+				pEntry->AuthState = AS_AUTH_OPEN;
+				pEntry->Sst = SST_AUTH;
+				if (sae_get_pmk_cache(&pAd->SaeCfg, Addr1, Addr2, pmkid, NULL)) {
+					RTMPAddPMKIDCache(pAd, apidx, pEntry->Addr, pmkid, pmk
+#ifdef CONFIG_OWE_SUPPORT
+						, LEN_PMK
+#endif
+						);
+					MTWF_LOG(DBG_CAT_SEC, CATSEC_SAE, DBG_LVL_TRACE,
+						("WPA3PSK(SAE):(%02x:%02x:%02x:%02x:%02x:%02x)"
+						"Calc PMKID=%02x:%02x:%02x:%02x:%02x:%02x\n",
+						PRINT_MAC(pEntry->Addr), pmkid[0], pmkid[1],
+						pmkid[2], pmkid[3], pmkid[4], pmkid[5]));
+				}
+			}
+		}
+	} else
+	#endif /* DOT11_SAE_SUPPORT */
 	if ((Alg == AUTH_MODE_OPEN) && 
 		(pMbss->wdev.AuthMode != Ndis802_11AuthModeShared)) 
 	{

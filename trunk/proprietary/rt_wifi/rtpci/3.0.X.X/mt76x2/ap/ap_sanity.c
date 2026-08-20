@@ -713,6 +713,13 @@ BOOLEAN APPeerAuthSanity(
 		}
 	}
 #endif /* DOT11R_FT_SUPPORT */
+#ifdef DOT11_SAE_SUPPORT
+    else if (*Alg == AUTH_MODE_SAE)
+    {
+        if (*Seq != SAE_COMMIT_SEQ && *Seq != SAE_CONFIRM_SEQ)
+            return FALSE;
+    }
+#endif /* DOT11_SAE_SUPPORT */
     else 
     {
         DBGPRINT(RT_DEBUG_TRACE, ("APPeerAuthSanity fail - wrong algorithm (=%d)\n", *Alg));

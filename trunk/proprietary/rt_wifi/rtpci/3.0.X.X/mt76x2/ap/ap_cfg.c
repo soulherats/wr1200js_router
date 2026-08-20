@@ -412,6 +412,28 @@ INT Set_PartialScan_Proc(
 	IN	PSTRING		arg);
 #endif /* AP_PARTIAL_SCAN_SUPPORT */
 
+INT	Set_RadioOn_Proc(
+	IN	PRTMP_ADAPTER	pAd,
+	IN	PSTRING			arg)
+{
+	UCHAR radio;
+
+	radio = simple_strtol(arg, 0, 10);
+
+	if (radio)
+	{
+		MlmeRadioOn(pAd);
+		DBGPRINT(RT_DEBUG_TRACE, ("==>Set_RadioOn_Proc (ON)\n"));
+	}
+	else
+	{
+		MlmeRadioOff(pAd);
+		DBGPRINT(RT_DEBUG_TRACE, ("==>Set_RadioOn_Proc (OFF)\n"));
+	}
+
+	return TRUE;
+}
+
 #ifdef AP_SCAN_SUPPORT
 INT Set_AutoChannelSelCheckTime_Proc(
    IN  PRTMP_ADAPTER   pAd,
@@ -7210,41 +7232,59 @@ INT	Set_AP_AuthMode_Proc(
     ==========================================================================
 */
 INT	Set_AP_EncrypType_Proc(
-	IN	PRTMP_ADAPTER	pAd, 
-	IN	PSTRING			arg)
+	IN	PRTMP_ADAPTER	pAd,
+	IN	RTMP_STRING *arg)
 {
 	POS_COOKIE pObj = (POS_COOKIE) pAd->OS_Cookie;
 	UCHAR		apidx = pObj->ioctl_if;
 	struct wifi_dev *wdev;
-	
 #ifdef AIRPLAY_SUPPORT
-	PMULTISSID_STRUCT pMbss = NULL; 
+	MULTISSID_STRUCT *pMbss ;
 #endif /* AIRPLAY_SUPPORT*/
 
 	wdev = &pAd->ApCfg.MBSSID[apidx].wdev;
+
+#ifdef WH_EZ_SETUP
+	if(IS_EZ_SETUP_ENABLED(wdev))
+	{
+		if (rtstrcasecmp(arg, "AES") == TRUE){
+			//SetWdevEncrypMode(pSecConfig, arg);
+		} else {
+			MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("Easy Setup is enabled on this interface AP, EncrypType Cannot be updated\n"));
+			return FALSE;
+		}
+	}
+#endif
+
 	if ((strcmp(arg, "NONE") == 0) || (strcmp(arg, "none") == 0))
 		wdev->WepStatus = Ndis802_11WEPDisabled;
 	else if ((strcmp(arg, "WEP") == 0) || (strcmp(arg, "wep") == 0))
 		wdev->WepStatus = Ndis802_11WEPEnabled;
 	else if ((strcmp(arg, "TKIP") == 0) || (strcmp(arg, "tkip") == 0))
-		wdev->WepStatus = Ndis802_11Encryption2Enabled;
+		wdev->WepStatus = Ndis802_11TKIPEnable;
 	else if ((strcmp(arg, "AES") == 0) || (strcmp(arg, "aes") == 0))
-		wdev->WepStatus = Ndis802_11Encryption3Enabled;
+		wdev->WepStatus = Ndis802_11AESEnable;
 	else if ((strcmp(arg, "TKIPAES") == 0) || (strcmp(arg, "tkipaes") == 0))
-		wdev->WepStatus = Ndis802_11Encryption4Enabled;
+		wdev->WepStatus = Ndis802_11TKIPAESMix;
 #ifdef WAPI_SUPPORT
 	else if ((strcmp(arg, "SMS4") == 0) || (strcmp(arg, "sms4") == 0))
 		wdev->WepStatus = Ndis802_11EncryptionSMS4Enabled;
-#endif /* WAPI_SUPPORT */		
+#endif /* WAPI_SUPPORT */
+#ifdef CONFIG_OWE_SUPPORT
+	else if (rtstrcasecmp(arg, "CCMP128") == TRUE)
+		wdev->WepStatus = Ndis802_11CCMP128Enable;
+	else if (rtstrcasecmp(arg, "CCMP256") == TRUE)
+		wdev->WepStatus = Ndis802_11CCMP256Enable;
+#endif
 	else
 		return FALSE;
 
-	if (wdev->WepStatus >= Ndis802_11Encryption2Enabled)
+	if (wdev->WepStatus >= Ndis802_11TKIPEnable)
 		wdev->DefaultKeyId = 1;
 
 	/* decide the group key encryption type */
-	if (wdev->WepStatus == Ndis802_11Encryption4Enabled)	
-		wdev->GroupKeyWepStatus = Ndis802_11Encryption2Enabled;		
+	if (wdev->WepStatus == Ndis802_11TKIPAESMix)
+		wdev->GroupKeyWepStatus = Ndis802_11TKIPEnable;
 	else
 		wdev->GroupKeyWepStatus = wdev->WepStatus;
 
@@ -8352,72 +8392,58 @@ void rtmp_hexdump(int level, const char *title, const UINT8 *buf, size_t len)
     ==========================================================================
 */
 INT	Set_AP_WPAPSK_Proc(
-	IN	PRTMP_ADAPTER	pAd, 
-	IN	PSTRING			arg)
+	IN	PRTMP_ADAPTER	pAd,
+	IN	RTMP_STRING *arg)
 {
 	POS_COOKIE pObj = (POS_COOKIE) pAd->OS_Cookie;
 	UCHAR	apidx = pObj->ioctl_if;
 	INT	retval;
 	MULTISSID_STRUCT *pMBSSStruct;
-	
+#if  defined(DOT11_SAE_SUPPORT) || defined(WH_EZ_SETUP)
+	INT boundary = 65;
+#endif
+
 	DBGPRINT(RT_DEBUG_TRACE, ("Set_WPAPSK_Proc::(WPAPSK=%s)\n", arg));
 
 	pMBSSStruct = &pAd->ApCfg.MBSSID[apidx];
+#if  defined(WH_EZ_SETUP) || defined(DOT11_SAE_SUPPORT)
+
+#if  defined(DOT11_SAE_SUPPORT)
+
+	if (pAd->ApCfg.MBSSID[apidx].wdev.AuthMode == Ndis802_11AuthModeWPA3PSK
+		|| pAd->ApCfg.MBSSID[apidx].wdev.AuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK)
+		boundary = LEN_MAX_WPA3PSK_PSD + 1;
+	else
+		boundary = LEN_MAX_WPA2PSK_PSD + 1;
+#endif
+	if (strlen(arg) < boundary) {
+		NdisMoveMemory(pMBSSStruct->PSK, arg, strlen(arg));
+		pMBSSStruct->PSK[strlen(arg)] = '\0';
+	} else {
+	pMBSSStruct->PSK[0] = '\0';
+#ifdef DOT11_SAE_SUPPORT
+	return FALSE;
+#endif
+	}
+#endif
 	retval = RT_CfgSetWPAPSKKey(pAd, arg, strlen(arg), (PUCHAR)pMBSSStruct->Ssid, pMBSSStruct->SsidLen, pMBSSStruct->PMK);
 	if (retval == FALSE)
 		return FALSE;
 
-	/* Keep this key string */
 	strcpy(pAd->ApCfg.MBSSID[apidx].WPAKeyString, arg);
-
 #ifdef WSC_AP_SUPPORT
     NdisZeroMemory(pMBSSStruct->WscControl.WpaPsk, 64);
     pMBSSStruct->WscControl.WpaPskLen = 0;
     pMBSSStruct->WscControl.WpaPskLen = strlen(arg);
-    NdisMoveMemory(pMBSSStruct->WscControl.WpaPsk, arg, pMBSSStruct->WscControl.WpaPskLen);    
-#endif /* WSC_AP_SUPPORT */    
+    NdisMoveMemory(pMBSSStruct->WscControl.WpaPsk, arg, pMBSSStruct->WscControl.WpaPskLen);
+#endif /* WSC_AP_SUPPORT */
 
 	return TRUE;
 }
 
-/* 
-    ==========================================================================
-    Description:
-        Reset statistics counter
-
-    Arguments:
-        pAdapter            Pointer to our adapter
-        arg                 
-
-    Return:
-        TRUE if all parameters are OK, FALSE otherwise
-    ==========================================================================
-*/
-
-INT	Set_RadioOn_Proc(
-	IN	PRTMP_ADAPTER	pAd, 
-	IN	PSTRING			arg)
-{
-	UCHAR radio;
-
-	radio = simple_strtol(arg, 0, 10);
-
-	if (radio)
-	{
-		MlmeRadioOn(pAd);
-		DBGPRINT(RT_DEBUG_TRACE, ("==>Set_RadioOn_Proc (ON)\n"));
-	}
-	else
-	{
-		MlmeRadioOff(pAd);
-		DBGPRINT(RT_DEBUG_TRACE, ("==>Set_RadioOn_Proc (OFF)\n"));
-	}
-	
-	return TRUE;
-}
 
 #ifdef AP_SCAN_SUPPORT
-/* 
+/*
     ==========================================================================
     Description:
         Issue a site survey command to driver
@@ -9691,9 +9717,13 @@ VOID RTMPIoctlAddPMKIDCache(
 			RT_HMAC_SHA1(pKey->KeyMaterial, PMK_LEN, PMK_key, 20, digest, SHA1_DIGEST_SIZE);
 
 			NdisMoveMemory(macaddr, pKey->addr, MAC_ADDR_LEN);
-			RTMPAddPMKIDCache(pAd, apidx, macaddr, digest, pKey->KeyMaterial);
-			
-			DBGPRINT(RT_DEBUG_TRACE, ("WPA2(pre-auth):(%02x:%02x:%02x:%02x:%02x:%02x)Calc PMKID=%02x:%02x:%02x:%02x:%02x:%02x\n", 
+			RTMPAddPMKIDCache(pAd, apidx, macaddr, digest, pKey->KeyMaterial
+#ifdef CONFIG_OWE_SUPPORT
+					, LEN_PMK
+#endif
+					);
+
+			DBGPRINT(RT_DEBUG_TRACE, ("WPA2(pre-auth):(%02x:%02x:%02x:%02x:%02x:%02x)Calc PMKID=%02x:%02x:%02x:%02x:%02x:%02x\n",
 				pKey->addr[0],pKey->addr[1],pKey->addr[2],pKey->addr[3],pKey->addr[4],pKey->addr[5],digest[0],digest[1],digest[2],digest[3],digest[4],digest[5]));
 			DBGPRINT(RT_DEBUG_TRACE, ("PMK =%02x:%02x:%02x:%02x-%02x:%02x:%02x:%02x\n",pKey->KeyMaterial[0],pKey->KeyMaterial[1],
 				pKey->KeyMaterial[2],pKey->KeyMaterial[3],pKey->KeyMaterial[4],pKey->KeyMaterial[5],pKey->KeyMaterial[6],pKey->KeyMaterial[7]));
@@ -11593,34 +11623,55 @@ VOID RTMPIoctlQueryBaTable(
 
 #ifdef APCLI_SUPPORT
 INT Set_ApCli_Enable_Proc(
-	IN  PRTMP_ADAPTER pAd, 
-	IN  PSTRING arg)
+	IN  PRTMP_ADAPTER pAd,
+	IN  RTMP_STRING *arg)
 {
 	UINT Enable;
 	POS_COOKIE pObj;
 	UCHAR ifIndex;
-	
+#ifdef WH_EZ_SETUP
+	struct wifi_dev *wdev;
+#endif
+
 	pObj = (POS_COOKIE) pAd->OS_Cookie;
 	if (pObj->ioctl_if_type != INT_APCLI)
 		return FALSE;
 
 	ifIndex = pObj->ioctl_if;
-	
+
+#ifdef APCLI_OWE_SUPPORT
+	apcli_reset_owe_parameters(pAd, ifIndex);
+#endif
+
 	Enable = simple_strtol(arg, 0, 16);
 
 	pAd->ApCfg.ApCliTab[ifIndex].Enable = (Enable > 0) ? TRUE : FALSE;
-
 	DBGPRINT(RT_DEBUG_TRACE, ("I/F(apcli%d) Set_ApCli_Enable_Proc::(enable = %d)\n", ifIndex, pAd->ApCfg.ApCliTab[ifIndex].Enable));
-#ifdef APCLI_CONNECTION_TRIAL
-	if (pAd->ApCfg.ApCliTab[ifIndex].TrialCh == 0)
-#endif /* APCLI_CONNECTION_TRIAL */
+
+#ifdef WH_EZ_SETUP
+	   wdev = &pAd->ApCfg.ApCliTab[ifIndex].wdev;
+#endif
+
 	ApCliIfDown(pAd);
+
+#ifdef WH_EZ_SETUP
+	if(IS_EZ_SETUP_ENABLED(wdev)){
+		if (pAd->ApCfg.ApCliTab[ifIndex].Enable) {
+			
+			NdisGetSystemUpTime(&wdev->ez_driver_params.partial_scan_time_stamp);
+		}
+	}
+	
+#ifdef EZ_REGROUP_SUPPORT
+	wdev->ez_driver_params.regrp_mode = NON_REGRP_MODE;
+#endif
+#endif /* WH_EZ_SETUP */
 
 	return TRUE;
 }
 
 
-INT Set_ApCli_Ssid_Proc(RTMP_ADAPTER *pAd, PSTRING arg)
+INT Set_ApCli_Ssid_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 {
 	POS_COOKIE pObj;
 	UCHAR ifIndex;
@@ -11686,38 +11737,68 @@ INT Set_ApCli_Ssid_Proc(RTMP_ADAPTER *pAd, PSTRING arg)
 
 		apcli_entry->Enable = apcliEn;
 	}
-	else
-		success = FALSE;
 
 	return success;
 }
 
+#ifdef WH_EZ_SETUP
+INT Set_ApCli_Hide_Ssid_Proc(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
+{
+    POS_COOKIE pObj;
+    UCHAR ifIndex;
+    INT success = FALSE;
+    APCLI_STRUCT *apcli_entry;
+
+    pObj = (POS_COOKIE) pAd->OS_Cookie;
+    if (pObj->ioctl_if_type != INT_APCLI)
+            return FALSE;
+    ifIndex = pObj->ioctl_if;
+
+    if(strlen(arg) <= MAX_LEN_OF_SSID)
+    {
+            apcli_entry = &pAd->ApCfg.ApCliTab[ifIndex];
+
+            NdisZeroMemory(apcli_entry->CfgHideSsid, MAX_LEN_OF_SSID);
+            NdisMoveMemory(apcli_entry->CfgHideSsid, arg, strlen(arg));
+            apcli_entry->CfgHideSsidLen = (UCHAR)strlen(arg);
+            success = TRUE;
+
+            MTWF_LOG(DBG_CAT_CLIENT, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("I/F(apcli%d) Set_ApCli_Ssid_Proc::(Len=%d,Ssid=%s)\n",
+                            ifIndex, apcli_entry->CfgHideSsidLen, apcli_entry->CfgHideSsid));
+    }
+    else
+            success = FALSE;
+
+    return success;
+}
+#endif
 
 INT Set_ApCli_Bssid_Proc(
-	IN  PRTMP_ADAPTER pAd, 
-	IN  PSTRING arg)
+	IN  PRTMP_ADAPTER pAd,
+	IN  RTMP_STRING *arg)
 {
 	INT i;
-	PSTRING value;
+	RTMP_STRING *value;
 	UCHAR ifIndex;
 	BOOLEAN apcliEn;
 	POS_COOKIE pObj;
-	
+
 	pObj = (POS_COOKIE) pAd->OS_Cookie;
 	if (pObj->ioctl_if_type != INT_APCLI)
 		return FALSE;
 
 	ifIndex = pObj->ioctl_if;
-	
+
+#ifdef APCLI_OWE_SUPPORT
+	apcli_reset_owe_parameters(pAd, ifIndex);
+#endif
+
 	apcliEn = pAd->ApCfg.ApCliTab[ifIndex].Enable;
 
 	/* bring apcli interface down first */
 	if(apcliEn == TRUE )
 	{
 		pAd->ApCfg.ApCliTab[ifIndex].Enable = FALSE;
-#ifdef APCLI_CONNECTION_TRIAL
-		if (pAd->ApCfg.ApCliTab[ifIndex].TrialCh == 0)
-#endif /* APCLI_CONNECTION_TRIAL */
 		ApCliIfDown(pAd);
 	}
 
@@ -11779,20 +11860,18 @@ INT	Set_ApCli_AuthMode_Proc(RTMP_ADAPTER *pAd, PSTRING arg)
 		wdev->AuthMode = Ndis802_11AuthModeShared;
 	else if (rtstrcasecmp(arg, "WPAPSK") == TRUE)
 		wdev->AuthMode = Ndis802_11AuthModeWPAPSK;
-	else if (rtstrcasecmp(arg, "WPA2PSK") == TRUE) 
+	else if ((rtstrcasecmp(arg, "WPA2PSK") == TRUE) || (rtstrcasecmp(arg, "WPAPSKWPA2PSK") == TRUE))
 		wdev->AuthMode = Ndis802_11AuthModeWPA2PSK;
-	else if (rtstrcasecmp(arg, "WPAPSKWPA2PSK") == TRUE)
-	{
-		wdev->AuthMode = Ndis802_11AuthModeWPA1PSKWPA2PSK;
-		wdev->bWpaAutoMode = TRUE;
-	}
-#ifdef APCLI_WPA_SUPPLICANT_SUPPORT    
-   	else if (rtstrcasecmp(arg, "WPA") == TRUE)
-       	wdev->AuthMode = Ndis802_11AuthModeWPA;    
-    	else if (rtstrcasecmp(arg, "WPA2") == TRUE)
-        	wdev->AuthMode = Ndis802_11AuthModeWPA2;
-#endif /*APCLI_WPA_SUPPLICANT_SUPPORT */
-
+#ifdef APCLI_SAE_SUPPORT
+	else if ((strcmp(arg, "WPA3PSK") == 0) || (strcmp(arg, "wpa3psk") == 0))
+		wdev->AuthMode = Ndis802_11AuthModeWPA3PSK;
+	else if ((strcmp(arg, "WPA2PSKWPA3PSK") == 0) || (strcmp(arg, "wpa2pskwpa3psk") == 0))
+		wdev->AuthMode = Ndis802_11AuthModeWPA3PSK; /* WPA3PSK has transition function in station mode */
+#endif /* APCLI_SAE_SUPPORT */
+#ifdef APCLI_OWE_SUPPORT
+	else if (rtstrcasecmp(arg, "OWE") == TRUE)
+		wdev->AuthMode = Ndis802_11AuthModeOWE;
+#endif
 	else
 		wdev->AuthMode = Ndis802_11AuthModeOpen;
 
@@ -11841,42 +11920,40 @@ INT	Set_ApCli_EncrypType_Proc(
 
 	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
 	wdev = &pApCliEntry->wdev;
+
 	wdev->WepStatus = Ndis802_11WEPDisabled;
-    wdev->bEncryptAutoMode = FALSE;
-	
 	if (rtstrcasecmp(arg, "WEP") == TRUE)
     {
 		if (wdev->AuthMode < Ndis802_11AuthModeWPA)
-			wdev->WepStatus = Ndis802_11WEPEnabled;				  
+			wdev->WepStatus = Ndis802_11WEPEnabled;
 	}
 	else if (rtstrcasecmp(arg, "TKIP") == TRUE)
 	{
 		if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
-			wdev->WepStatus = Ndis802_11Encryption2Enabled;                       
+			wdev->WepStatus = Ndis802_11TKIPEnable;
     }
-	else if ((rtstrcasecmp(arg, "AES") == TRUE))
+	else if ((rtstrcasecmp(arg, "AES") == TRUE) || (rtstrcasecmp(arg, "TKIPAES") == TRUE))
 	{
 		if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
-			wdev->WepStatus = Ndis802_11Encryption3Enabled;                            
-	}    
-    else if ((rtstrcasecmp(arg, "TKIPAES") == TRUE))
-	{
-		if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
-        {      
-			wdev->WepStatus = Ndis802_11Encryption4Enabled;
-            wdev->bEncryptAutoMode = TRUE;
-        }
-	}    
+			wdev->WepStatus = Ndis802_11AESEnable;
+	}
+#ifdef APCLI_OWE_SUPPORT
+	else if (rtstrcasecmp(arg, "CCMP128") == TRUE)
+		wdev->WepStatus = Ndis802_11CCMP128Enable;
+	else if (rtstrcasecmp(arg, "CCMP256") == TRUE)
+		wdev->WepStatus = Ndis802_11CCMP256Enable;
+#endif
+
 	else
 	{
-		wdev->WepStatus = Ndis802_11WEPDisabled;                 
+		wdev->WepStatus = Ndis802_11WEPDisabled;
 	}
 
 	pApCliEntry->PairCipher = wdev->WepStatus;
 	pApCliEntry->GroupCipher = wdev->WepStatus;
 	pApCliEntry->bMixCipher = FALSE;
 
-	if (wdev->WepStatus >= Ndis802_11Encryption2Enabled)
+	if (wdev->WepStatus >= Ndis802_11TKIPEnable)
 		wdev->DefaultKeyId = 1;
 
 	RTMPMakeRSNIE(pAd, wdev->AuthMode, wdev->WepStatus, (ifIndex + MIN_NET_DEVICE_FOR_APCLI));
@@ -11934,41 +12011,50 @@ INT	Set_ApCli_DefaultKeyID_Proc(
     ==========================================================================
 */
 INT	Set_ApCli_WPAPSK_Proc(
-	IN	PRTMP_ADAPTER	pAd, 
-	IN	PSTRING			arg)
+	IN	PRTMP_ADAPTER	pAd,
+	IN	RTMP_STRING *arg)
 {
 	UCHAR ifIndex;
 	POS_COOKIE pObj;
 	PAPCLI_STRUCT   pApCliEntry = NULL;
 	INT retval;
-	
+#ifdef APCLI_SAE_SUPPORT
+	INT boundary = 65;
+#endif
+
 	pObj = (POS_COOKIE) pAd->OS_Cookie;
 	if (pObj->ioctl_if_type != INT_APCLI)
 		return FALSE;
 
 	ifIndex = pObj->ioctl_if;
 	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
-	
+
 	DBGPRINT(RT_DEBUG_TRACE, ("Set_ApCli_WPAPSK_Proc::(WPAPSK=%s)\n", arg));
+
+#ifdef APCLI_SAE_SUPPORT
+
+	if (pApCliEntry->wdev.AuthMode == Ndis802_11AuthModeWPA3PSK)
+		boundary = LEN_MAX_WPA3PSK_PSD + 1;
+	else
+		boundary = LEN_MAX_WPA2PSK_PSD + 1;
+
+	if (strlen(arg) >= boundary)
+		return FALSE;
+
+#endif
 
 	retval = RT_CfgSetWPAPSKKey(pAd, arg, strlen(arg), (PUCHAR)pApCliEntry->CfgSsid, pApCliEntry->CfgSsidLen, pApCliEntry->PMK);
 	if (retval == FALSE)
 		return FALSE;
-	
-    NdisZeroMemory(pApCliEntry->PSK, sizeof(pApCliEntry->PSK));
+
 	NdisMoveMemory(pApCliEntry->PSK, arg, strlen(arg));
 	pApCliEntry->PSKLen = strlen(arg);
-#ifdef WSC_AP_SUPPORT
-    pApCliEntry->WscControl.WpaPskLen = pApCliEntry->PSKLen;
-    NdisZeroMemory(pApCliEntry->WscControl.WpaPsk, sizeof(pApCliEntry->WscControl.WpaPsk));
-    NdisMoveMemory(pApCliEntry->WscControl.WpaPsk, pApCliEntry->PSK, pApCliEntry->PSKLen);    
-#endif /* WSC_AP_SUPPORT */   
 
 	return TRUE;
 }
 
 
-/* 
+/*
     ==========================================================================
     Description:
         Set WEP KEY1 for ApCli-IF
@@ -14713,14 +14799,24 @@ INT	ApCfg_Set_AuthMode_Proc(
 	else if ((strcmp(arg, "WPA1WPA2") == 0) || (strcmp(arg, "wpa1wpa2") == 0))
 		wdev->AuthMode = Ndis802_11AuthModeWPA1WPA2;
 #endif /* DOT1X_SUPPORT */
+#ifdef DOT11_SAE_SUPPORT
+	else if ((strcmp(arg, "WPA3PSK") == 0) || (strcmp(arg, "wpa3psk") == 0))
+		wdev->AuthMode = Ndis802_11AuthModeWPA3PSK;
+	else if ((strcmp(arg, "WPA2PSKWPA3PSK") == 0) || (strcmp(arg, "wpa2pskwpa3psk") == 0))
+		wdev->AuthMode = Ndis802_11AuthModeWPA2PSKWPA3PSK;
+#endif /* DOT11_SAE_SUPPORT */
+#ifdef CONFIG_OWE_SUPPORT
+	else if (rtstrcasecmp(arg, "OWE") == TRUE)
+		wdev->AuthMode = Ndis802_11AuthModeOWE;
+#endif
 #ifdef WAPI_SUPPORT
 	else if ((strcmp(arg, "WAICERT") == 0) || (strcmp(arg, "waicert") == 0))
 		wdev->AuthMode = Ndis802_11AuthModeWAICERT;
 	else if ((strcmp(arg, "WAIPSK") == 0) || (strcmp(arg, "waipsk") == 0))
 		wdev->AuthMode = Ndis802_11AuthModeWAIPSK;
-#endif /* WAPI_SUPPORT */	
+#endif /* WAPI_SUPPORT */
 	else
-		wdev->AuthMode = Ndis802_11AuthModeOpen;  
+		wdev->AuthMode = Ndis802_11AuthModeOpen;
 
 	DBGPRINT(RT_DEBUG_TRACE, ("IF(ra%d)::AuthMode=%d\n", apidx, wdev->AuthMode));
 

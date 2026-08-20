@@ -2074,6 +2074,14 @@ static int
 wps_action_hook(int eid, webs_t wp, int argc, char **argv)
 {
 	int sys_result;
+	/* WPA3-Personal / WPA2-WPA3-Mixed (SAE) are not compatible with WPS: refuse */
+	if (!strcmp(nvram_safe_get("wl_auth_mode"), "psk")) {
+		int wpa_mode = atoi(nvram_safe_get("wl_wpa_mode"));
+		if (wpa_mode == 5 || wpa_mode == 6) {
+			websWrite(wp, "{\"status\": \"-1\"}");
+			return 0;
+		}
+	}
 	sys_result = doSystem("/bin/iwpriv %s set WscMode=2", IFNAME_5G_MAIN);
 	if (sys_result != 0)
 		goto exit;

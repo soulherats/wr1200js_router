@@ -9239,6 +9239,86 @@ VOID	WscCreateProfileFromCfg(
 
 #ifdef CONFIG_AP_SUPPORT
 #ifdef APCLI_SUPPORT
+void WscSet_ApCli_AuthMode_Proc(
+	IN  PRTMP_ADAPTER   pAd,
+	IN  RTMP_STRING    * arg,
+	struct wifi_dev    *wdev,
+	UCHAR CurApIdx)
+{
+	int i = 0;
+
+	if (rtstrcasecmp(arg, "WEPAUTO") == TRUE)
+		wdev->AuthMode = Ndis802_11AuthModeAutoSwitch;
+	else if (rtstrcasecmp(arg, "SHARED") == TRUE)
+		wdev->AuthMode = Ndis802_11AuthModeShared;
+	else if (rtstrcasecmp(arg, "WPAPSK") == TRUE)
+		wdev->AuthMode = Ndis802_11AuthModeWPAPSK;
+	else if ((rtstrcasecmp(arg, "WPA2PSK") == TRUE) || (rtstrcasecmp(arg, "WPAPSKWPA2PSK") == TRUE))
+		wdev->AuthMode = Ndis802_11AuthModeWPA2PSK;
+#ifdef APCLI_SAE_SUPPORT
+	else if ((strcmp(arg, "WPA3PSK") == 0) || (strcmp(arg, "wpa3psk") == 0))
+		wdev->AuthMode = Ndis802_11AuthModeWPA3PSK;
+	else if ((strcmp(arg, "WPA2PSKWPA3PSK") == 0) || (strcmp(arg, "wpa2pskwpa3psk") == 0))
+		wdev->AuthMode = Ndis802_11AuthModeWPA3PSK; /* WPA3PSK has transition function in station mode */
+#endif /* APCLI_SAE_SUPPORT */
+#ifdef APCLI_OWE_SUPPORT
+	else if (rtstrcasecmp(arg, "OWE") == TRUE)
+		wdev->AuthMode = Ndis802_11AuthModeOWE;
+#endif
+	else
+		wdev->AuthMode = Ndis802_11AuthModeOpen;
+
+	for (i = 0; i < MAX_LEN_OF_MAC_TABLE; i++) {
+		if (IS_ENTRY_APCLI(&pAd->MacTab.Content[i]))
+			pAd->MacTab.tr_entry[i].PortSecured  = WPA_802_1X_PORT_NOT_SECURED;
+	}
+
+	RTMPMakeRSNIE(pAd, wdev->AuthMode, wdev->WepStatus, (CurApIdx + MIN_NET_DEVICE_FOR_APCLI));
+
+	wdev->DefaultKeyId  = 0;
+
+	if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
+		wdev->DefaultKeyId = 1;
+
+	DBGPRINT(RT_DEBUG_ERROR, ("IF(apcli%d) %s::(AuthMode=%d)\n", CurApIdx, __func__, wdev->AuthMode));
+
+}
+
+void WscSet_ApCli_EncrypType_Proc(
+	IN  PRTMP_ADAPTER   pAd,
+	IN  RTMP_STRING    * arg,
+	struct wifi_dev    *wdev,
+	UCHAR CurApIdx)
+{
+	wdev->WepStatus = Ndis802_11WEPDisabled;
+	if (rtstrcasecmp(arg, "WEP") == TRUE) {
+		if (wdev->AuthMode < Ndis802_11AuthModeWPA)
+			wdev->WepStatus = Ndis802_11WEPEnabled;
+	} else if (rtstrcasecmp(arg, "TKIP") == TRUE) {
+		if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
+			wdev->WepStatus = Ndis802_11TKIPEnable;
+	} else if ((rtstrcasecmp(arg, "AES") == TRUE) || (rtstrcasecmp(arg, "TKIPAES") == TRUE)) {
+		if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
+			wdev->WepStatus = Ndis802_11AESEnable;
+	}
+#ifdef APCLI_OWE_SUPPORT
+	else if (rtstrcasecmp(arg, "CCMP128") == TRUE)
+		wdev->WepStatus = Ndis802_11CCMP128Enable;
+	else if (rtstrcasecmp(arg, "CCMP256") == TRUE)
+		wdev->WepStatus = Ndis802_11CCMP256Enable;
+#endif
+
+	else
+		wdev->WepStatus = Ndis802_11WEPDisabled;
+
+
+	if (wdev->WepStatus >= Ndis802_11TKIPEnable)
+		wdev->DefaultKeyId = 1;
+
+	RTMPMakeRSNIE(pAd, wdev->AuthMode, wdev->WepStatus, (CurApIdx + MIN_NET_DEVICE_FOR_APCLI));
+	DBGPRINT(RT_DEBUG_OFF, ("IF(apcli%d) %s::(EncrypType=%d)\n", CurApIdx, __func__, wdev->WepStatus));
+}
+
 void    WscWriteConfToApCliCfg(
     IN  PRTMP_ADAPTER   pAd,
     IN  PWSC_CTRL       pWscControl,

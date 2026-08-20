@@ -776,6 +776,9 @@ typedef enum _NDIS_802_11_AUTHENTICATION_MODE {
 	Ndis802_11AuthModeWAICERT,	/* WAI certificate authentication */
 	Ndis802_11AuthModeWAIPSK,	/* WAI pre-shared key */
 #endif				/* WAPI_SUPPORT */
+	Ndis802_11AuthModeWPA3PSK,
+	Ndis802_11AuthModeWPA2PSKWPA3PSK,
+	Ndis802_11AuthModeOWE,
 	Ndis802_11AuthModeMax	/* Not a real mode, defined as upper bound */
 } NDIS_802_11_AUTHENTICATION_MODE, *PNDIS_802_11_AUTHENTICATION_MODE;
 
@@ -891,6 +894,10 @@ typedef enum _NDIS_802_11_WEP_STATUS {
 #ifdef WAPI_SUPPORT
 	Ndis802_11EncryptionSMS4Enabled,	/* WPI SMS4 support */
 #endif /* WAPI_SUPPORT */
+#ifdef CONFIG_OWE_SUPPORT
+	Ndis802_11CCMP128Enable,
+	Ndis802_11CCMP256Enable,
+#endif
 } NDIS_802_11_WEP_STATUS, *PNDIS_802_11_WEP_STATUS, NDIS_802_11_ENCRYPTION_STATUS, *PNDIS_802_11_ENCRYPTION_STATUS;
 
 typedef enum _NDIS_802_11_RELOAD_DEFAULTS {
@@ -956,10 +963,23 @@ typedef enum _NDIS_802_11_MEDIA_STREAM_MODE {
 /* PMKID Structures */
 typedef UCHAR NDIS_802_11_PMKID_VALUE[16];
 
-#if defined(CONFIG_STA_SUPPORT) || defined(WPA_SUPPLICANT_SUPPORT)
+#ifdef DOT11_SAE_SUPPORT
+#define INVALID_PMKID_IDX	-1
+#endif
+
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+#define LEN_MAX_PMK 64
+#endif
+
+#if defined(CONFIG_STA_SUPPORT) || defined(WPA_SUPPLICANT_SUPPORT) || defined(APCLI_SUPPORT)\
+	|| defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
 typedef struct _BSSID_INFO {
 	NDIS_802_11_MAC_ADDRESS BSSID;
 	NDIS_802_11_PMKID_VALUE PMKID;
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	UCHAR PMK[LEN_MAX_PMK];
+	BOOLEAN Valid;
+#endif
 } BSSID_INFO, *PBSSID_INFO;
 
 typedef struct _NDIS_802_11_PMKID {
@@ -1780,5 +1800,31 @@ struct security_type {
 #define OID_802_11_QOSMAP_CONFIGURE             0x0945
 #define OID_802_11_GET_STA_HSINFO             	0x0946
 #define OID_802_11_BSS_LOAD			           	0x0947
+
+#ifdef APCLI_OWE_SUPPORT
+#define OID_802_11_OWE_TRANS_COMMAND  0x0990
+#define OID_802_11_OWE_TRANS_EVENT	0x0991
+
+enum owe_event_subid {
+	OID_802_11_OWE_EVT_DIFF_BAND = 0x01,
+	OID_802_11_OWE_EVT_SAME_BAND_DIFF_CHANNEL = 0x02,
+};
+
+struct GNU_PACKED owe_event {
+	UINT8 event_id;
+	UINT32 event_len;
+	UINT8 event_body[0];
+};
+
+struct GNU_PACKED owe_trans_channel_change_info {
+	UCHAR ifname[IFNAMSIZ];
+	UCHAR pair_bssid[MAC_ADDR_LEN];
+	UCHAR pair_ssid[NDIS_802_11_LENGTH_SSID];
+	UCHAR pair_ssid_len;
+	UCHAR pair_band;
+	UCHAR pair_ch;
+};
+
+#endif
 
 #endif /* _OID_H_ */

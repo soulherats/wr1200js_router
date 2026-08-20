@@ -759,6 +759,39 @@ void hex_dump(char *str, UCHAR *pSrcBufVA, UINT SrcBufLen)
 }
 #endif /* DBG */
 
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+
+int DebugLevel = DBG_LVL_ERROR;
+
+void hex_dump_with_lvl(char *str, UCHAR *pSrcBufVA, UINT SrcBufLen, INT dbglvl)
+{
+#ifdef DBG
+	unsigned char *pt;
+	int x;
+
+	if (DebugLevel < dbglvl)
+		return;
+
+	pt = pSrcBufVA;
+	MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, dbglvl,
+			 ("%s: %p, len = %d\n", str, pSrcBufVA, SrcBufLen));
+
+	for (x = 0; x < SrcBufLen; x++) {
+		if (x % 16 == 0)
+			MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, dbglvl,
+					 ("0x%04x : ", x));
+
+		MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, dbglvl, ("%02x ", ((unsigned char)pt[x])));
+
+		if (x % 16 == 15)
+			MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, dbglvl, ("\n"));
+	}
+
+	MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, dbglvl, ("\n"));
+#endif /* DBG */
+}
+#endif
+
 #ifdef SYSTEM_LOG_SUPPORT
 /*
 	========================================================================

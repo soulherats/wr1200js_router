@@ -439,6 +439,7 @@ static VOID ApCliCtrlJoinReqAction(
 	PAPCLI_STRUCT pApCliEntry;
 	USHORT ifIndex = (USHORT)(Elem->Priv);
 	PULONG pCurrState = &pAd->ApCfg.ApCliTab[ifIndex].CtrlCurrState;
+	struct wifi_dev *wdev;
 #ifdef WSC_AP_SUPPORT
 	PWSC_CTRL	pWpsCtrl = &pAd->ApCfg.ApCliTab[ifIndex].WscControl;
 #endif /* WSC_AP_SUPPORT */
@@ -450,9 +451,37 @@ static VOID ApCliCtrlJoinReqAction(
 	if (ApScanRunning(pAd) == TRUE)
 		return;
 
+	wdev = &pAd->ApCfg.ApCliTab[ifIndex].wdev;
+
+#ifdef WH_EZ_SETUP
+			if (IS_EZ_SETUP_ENABLED(wdev)) {
+#ifdef EZ_REGROUP_SUPPORT
+				if(wdev->ez_driver_params.regrp_mode == REGRP_MODE_BLOCKED){
+					EZ_DEBUG(DBG_CAT_CLIENT, CATCLIENT_APCLI, DBG_LVL_OFF,("ApCliCtrlJoinReqAction: Join block by Regrp wdev_idx=%d\n", wdev->wdev_idx));
+					return;
+				}
+#endif
+				if (ez_update_connection_permission(wdev->sys_handle, wdev, EZ_DISALLOW_ALL_ALLOW_ME)) {
+				} else {
+					return;
+				}
+			}
+#endif
+
 	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
 
 	NdisZeroMemory(&JoinReq, sizeof(APCLI_MLME_JOIN_REQ_STRUCT));
+
+#ifdef WH_EZ_SETUP
+		// Ensure start with empty table & complete all candidate attempt before operation is terminated
+		if(IS_EZ_SETUP_ENABLED(wdev))
+			BssTableInit(&pApCliEntry->MlmeAux.SsidBssTab); 
+#endif
+
+#ifdef APCLI_OWE_SUPPORT
+	if (pApCliEntry->wdev.AuthMode == Ndis802_11AuthModeOWE)
+		BssTableInit(&pApCliEntry->MlmeAux.owe_bss_tab);
+#endif
 
 	if (!MAC_ADDR_EQUAL(pApCliEntry->CfgApCliBssid, ZERO_MAC_ADDR))
 	{
@@ -509,89 +538,130 @@ static VOID ApCliCtrlJoinReqAction(
 					pWpsCtrl->WscMode = 1;
 					pWpsCtrl->WscConfMode = old_conf_mode;
 					pWpsCtrl->bWscTrigger = TRUE;
+#ifdef WH_EZ_SETUP					
+					if (IS_EZ_SETUP_ENABLED(wdev) && ez_update_connection_permission(pAd, wdev, EZ_ALLOW_ALL))
+					{
+						return;
+					} else {
+						if (IS_EZ_SETUP_ENABLED(wdev)){
+							ASSERT(FALSE);
+						}
+					} 
+#endif				
 					return;
 				}				
 			}
 		}
-#ifdef SMART_MESH
-		else if((pWpsCtrl->WscMode == 2) && (pWpsCtrl->bWscPBCAddrMode == TRUE)) //PBC
-		{
-			bss_idx = Get_BssSsidTableSearchByMAC(&pAd->ScanTab, pWpsCtrl->WscPBCAddr);
-            if ((bss_idx == BSS_NOT_FOUND)
-#ifdef SMART_MESH_HIDDEN_WPS
-                || (pApCliEntry->SmartMeshCfg.bSupportHiddenWPS && 
-                    !pAd->ScanTab.BssEntry[bss_idx].bRunningHiddenWPS)
-#endif /* SMART_MESH_HIDDEN_WPS */            
-                )
-            {
-				return;
-            }
-			else
-			{
-				/* Follow found AP's ssid and ignore WscSsid setting. */
-				NdisZeroMemory(JoinReq.Ssid, MAX_LEN_OF_SSID);
-				JoinReq.SsidLen = pAd->ScanTab.BssEntry[bss_idx].SsidLen;
-				NdisMoveMemory(JoinReq.Ssid, pAd->ScanTab.BssEntry[bss_idx].Ssid, JoinReq.SsidLen);
-				NdisZeroMemory(pWpsCtrl->WscSsid.Ssid, MAX_LEN_OF_SSID);
-    			pWpsCtrl->WscSsid.SsidLength = JoinReq.SsidLen;
-				NdisMoveMemory(pWpsCtrl->WscSsid.Ssid, JoinReq.Ssid, JoinReq.SsidLen);
-                COPY_MAC_ADDR(JoinReq.Bssid, pAd->ScanTab.BssEntry[bss_idx].Bssid);
-	
-					pWpsCtrl->WscState = WSC_STATE_START;
-					pWpsCtrl->WscStatus = STATUS_WSC_START_ASSOC;
-					pWpsCtrl->WscMode = 2;
-					pWpsCtrl->bWscTrigger = TRUE;
-			}
-		}
-#endif /* SMART_MESH */
     }
     else
 #endif /* WSC_AP_SUPPORT */
-	if (pApCliEntry->CfgSsidLen != 0)
 	{
-
-#ifdef RT_CFG80211_P2P_CONCURRENT_DEVICE
-
-		ULONG bss_idx = BSS_NOT_FOUND;
-		bss_idx = BssSsidTableSearchBySSID(&pAd->ScanTab, (PCHAR)pApCliEntry->CfgSsid, pApCliEntry->CfgSsidLen);
-
-		if (bss_idx == BSS_NOT_FOUND)
-		{
-			DBGPRINT(RT_DEBUG_TRACE, ("%s::  can't find SSID[%s] in ScanTab.\n", __FUNCTION__, pApCliEntry->CfgSsid));
-			*pCurrState = APCLI_CTRL_PROBE;
-                               
-             CFG80211_checkScanTable(pAd);
-             RT_CFG80211_P2P_CLI_CONN_RESULT_INFORM(pAd, JoinReq.Bssid, NULL, 0, NULL, 0, 0);
-
-			return;
+#ifdef WH_EZ_SETUP
+		if (IS_EZ_SETUP_ENABLED(wdev) && !wdev->ez_driver_params.ez_wps_reconnect) {
+			pApCliEntry->MlmeAux.attempted_candidate_index = EZ_INDEX_NOT_FOUND;
+#ifdef NEW_CONNECTION_ALGO
+			//ez_connection = TRUE;
+		
+			if (ez_is_connection_allowed(wdev) == TRUE) {
+				if (ez_apcli_search_best_ap(pAd,pApCliEntry,ifIndex) == FALSE)
+				{
+					EZ_DEBUG(DBG_CAT_CLIENT, DBG_SUBCAT_ALL, DBG_LVL_TRACE, 
+					("(%s) No provider found.\n", __FUNCTION__));
+					if (!ez_update_connection_permission(pAd, wdev, EZ_ALLOW_ALL))
+					{
+						ASSERT(FALSE);
+					}
+					return;
+				}
+			}
+#else
+			ez_connection = FALSE;
+			if (IS_EZ_SETUP_ENABLED(&pApCliEntry->wdev) && 
+				pApCliEntry->wdev.ez_driver_params.keep_finding_provider) {
+				ez_connection = TRUE;
+				if (MAC_ADDR_EQUAL(pApCliEntry->CfgApCliBssid, ZERO_MAC_ADDR) &&
+					(ez_search_provider(pAd, pApCliEntry, ifIndex) == FALSE)) {
+					EZ_DEBUG(DBG_CAT_CLIENT, DBG_SUBCAT_ALL, DBG_LVL_OFF, 
+						("(%s) No provider found.\n", __FUNCTION__));
+					return;
+				}
+			}
+#endif
+			if (!MAC_ADDR_EQUAL(pApCliEntry->CfgApCliBssid, ZERO_MAC_ADDR))
+			{
+				COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->CfgApCliBssid);
+			}
 		}
-
-		DBGPRINT(RT_DEBUG_TRACE, ("%s::  find SSID[%ld][%s] channel[%d-%d] in ScanTab.\n", __FUNCTION__, 
-						bss_idx, pApCliEntry->CfgSsid, pAd->ScanTab.BssEntry[bss_idx].Channel, 
-						pAd->ScanTab.BssEntry[bss_idx].CentralChannel));
-
-//TODO	
-		/* BssSearch Table has found the pEntry, send Prob Req. directly */
-		if (pAd->CommonCfg.Channel != pAd->ScanTab.BssEntry[bss_idx].Channel)
-		{
-			pAd->CommonCfg.Channel = pAd->ScanTab.BssEntry[bss_idx].Channel;
-			AsicSwitchChannel(pAd, pAd->CommonCfg.Channel, FALSE);
-			AsicLockChannel(pAd, pAd->CommonCfg.Channel);
+		if (IS_EZ_SETUP_ENABLED(wdev) && wdev->ez_driver_params.ez_wps_reconnect) {
+			COPY_MAC_ADDR(pApCliEntry->CfgApCliBssid, wdev->ez_driver_params.ez_wps_bssid);	
+			COPY_MAC_ADDR(JoinReq.Bssid, wdev->ez_driver_params.ez_wps_bssid);	
 		}
-#endif /* RT_CFG80211_P2P_CONCURRENT_DEVICE */
+			
+#endif /* WH_EZ_SETUP */
 
-		JoinReq.SsidLen = pApCliEntry->CfgSsidLen;
-		NdisMoveMemory(&(JoinReq.Ssid), pApCliEntry->CfgSsid, JoinReq.SsidLen);
+#ifdef APCLI_OWE_SUPPORT
+	/*owe_trans_ssid present then update join request with OWE ssid, bssid parameters */
+		if (pApCliEntry->owe_trans_ssid_len > 0) {
+
+			NdisMoveMemory(&(JoinReq.Ssid), pApCliEntry->owe_trans_ssid, pApCliEntry->owe_trans_ssid_len);
+			COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->owe_trans_bssid);
+		} else
+#endif
+
+		if (pApCliEntry->CfgSsidLen != 0)
+		{
+
+#ifdef WH_EZ_SETUP
+			if (IS_EZ_SETUP_ENABLED(wdev) && !wdev->ez_driver_params.ez_wps_reconnect)
+			{
+#ifndef NEW_CONNECTION_ALGO
+			//	COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->CfgApCliBssid);
+				if (ez_connection == FALSE) {
+					if (ez_avoid_looping_connection(pAd, pApCliEntry, ifIndex) == FALSE)
+						return;
+					else
+						COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->CfgApCliBssid);
+				}
+#endif
+#ifdef NEW_CONNECTION_ALGO
+				  COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->CfgApCliBssid);
+#endif
+			}
+#endif/* WH_EZ_SETUP */
+
+			JoinReq.SsidLen = pApCliEntry->CfgSsidLen;
+#ifdef WH_EZ_SETUP	// Fix made to pass SSID properly
+			if( IS_EZ_SETUP_ENABLED(wdev) ){
+				NdisMoveMemory((JoinReq.Ssid), pApCliEntry->CfgSsid, JoinReq.SsidLen);
+			}
+			else
+#endif
+
+			NdisMoveMemory(&(JoinReq.Ssid), pApCliEntry->CfgSsid, JoinReq.SsidLen);
+		}
 	}
+	DBGPRINT(RT_DEBUG_TRACE, ("(%s) Probe Ssid=%s, Bssid=%02x:%02x:%02x:%02x:%02x:%02x\n",
+		__FUNCTION__, JoinReq.Ssid, PRINT_MAC(JoinReq.Bssid)));
 
-	if (JoinReq.SsidLen <= MAX_LEN_OF_SSID)
+#ifdef WH_EZ_SETUP
+	if (IS_EZ_SETUP_ENABLED(wdev))
 	{
-		char SSID[MAX_LEN_OF_SSID + 1] = {0};
-
-		snprintf(SSID, JoinReq.SsidLen + 1, "%s", JoinReq.Ssid);
-		printk(KERN_INFO "AP-Client probe: SSID=%s, BSSID=%02x:%02x:%02x:%02x:%02x:%02x\n",
-			SSID, PRINT_MAC(JoinReq.Bssid));
+		if(IS_SINGLE_CHIP_DBDC(pAd))
+		{
+			if (!(ez_update_connection_permission(pAd, wdev, EZ_DISALLOW_ALL_ALLOW_ME))){
+				ASSERT(FALSE);
+				return;
+			}
+		}
+#ifdef DUAl_CHIP
+		else
+		{
+			if (!(ez_update_connection_permission(pAd, wdev, EZ_DISALLOW_ALL_ALLOW_ME))) 
+							return;
+		}
+#endif			
 	}
+#endif	
 
 	*pCurrState = APCLI_CTRL_PROBE;
 
@@ -633,76 +703,149 @@ static VOID ApCliCtrlJoinReqTimeoutAction(
 	pApCliEntry->ProbeReqCnt++;
 	DBGPRINT(RT_DEBUG_TRACE, ("(%s) Probe Req Timeout. ProbeReqCnt=%d\n",
 				__FUNCTION__, pApCliEntry->ProbeReqCnt));
+#ifdef WH_EZ_SETUP
+	if((IS_EZ_SETUP_ENABLED(&pApCliEntry->wdev)) && ( pApCliEntry->ProbeReqCnt > 2 )) 
+		attempt_same_peer = ez_probe_count_handle(pApCliEntry); 	
+	else
+#endif
 
-	if (pApCliEntry->ProbeReqCnt > APCLI_MAX_PROBE_RETRY_NUM)
+	if (pApCliEntry->ProbeReqCnt > 7)
 	{
 		/*
-			if exceed the APCLI_MAX_PROBE_RETRY_NUM,
+			if exceed the APCLI_MAX_PROBE_RETRY_NUM (7),
 			switch to try next candidate AP.
 		*/
 		*pCurrState = APCLI_CTRL_DISCONNECTED;
 		NdisZeroMemory(pApCliEntry->MlmeAux.Bssid, MAC_ADDR_LEN);
 		NdisZeroMemory(pApCliEntry->MlmeAux.Ssid, MAX_LEN_OF_SSID);
+		NdisZeroMemory(JoinReq.Bssid, MAC_ADDR_LEN);
+		NdisZeroMemory(pApCliEntry->CfgApCliBssid, MAC_ADDR_LEN);
 		pApCliEntry->ProbeReqCnt = 0;
+#ifdef APCLI_OWE_SUPPORT
+		apcli_reset_owe_parameters(pAd, ifIndex);
+#endif
+
 		
 		if (pAd->ApCfg.ApCliAutoConnectRunning == TRUE)
 			ApCliSwitchCandidateAP(pAd, ifIndex);
-		
-		if ((pAd->ApCfg.ApCliAutoConnectRunning == FALSE) && (pApCliEntry->AutoConnectFlag == TRUE))
-			ApCliAutoConnectStart(pAd, ifIndex);
-		
 		return;
 	}
+#else
+
+#ifdef WH_EZ_SETUP
+		if(IS_EZ_SETUP_ENABLED(&pApCliEntry->wdev))
+			attempt_same_peer = FALSE;
+#endif
+	
 #endif /* APCLI_AUTO_CONNECT_SUPPORT */
 
 	/* stay in same state. */
 	*pCurrState = APCLI_CTRL_PROBE;
 
 	/* retry Probe Req. */
+#ifdef WH_EZ_SETUP
+	if(!IS_EZ_SETUP_ENABLED(&pApCliEntry->wdev))
+#endif	
 	DBGPRINT(RT_DEBUG_TRACE, ("(%s) Retry Probe Req.\n", __FUNCTION__));
 
 	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
 
 	NdisZeroMemory(&JoinReq, sizeof(APCLI_MLME_JOIN_REQ_STRUCT));
 
-	if (!MAC_ADDR_EQUAL(pApCliEntry->CfgApCliBssid, ZERO_MAC_ADDR))
-	{
-		COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->CfgApCliBssid);
-	}
+#ifdef WH_EZ_SETUP
+	if (!IS_EZ_SETUP_ENABLED(&pApCliEntry->wdev))
+#endif
+		if (!MAC_ADDR_EQUAL(pApCliEntry->CfgApCliBssid, ZERO_MAC_ADDR))
+		{
+			COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->CfgApCliBssid);
+		}
 
 #ifdef WSC_AP_SUPPORT
-    if ((pApCliEntry->WscControl.WscConfMode != WSC_DISABLE) &&
-		(pApCliEntry->WscControl.bWscTrigger == TRUE))
+    if ((pAd->ApCfg.ApCliTab[ifIndex].WscControl.WscConfMode != WSC_DISABLE) &&
+		(pAd->ApCfg.ApCliTab[ifIndex].WscControl.bWscTrigger == TRUE))
     {
-#ifdef SMART_MESH
-        if((pApCliEntry->WscControl.WscMode == 2) && (pApCliEntry->WscControl.bWscPBCAddrMode == TRUE))
-            COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->WscControl.WscPBCAddr);
-#endif /* SMART_MESH */
         NdisZeroMemory(JoinReq.Ssid, MAX_LEN_OF_SSID);
-        JoinReq.SsidLen = pApCliEntry->WscControl.WscSsid.SsidLength;
-		NdisMoveMemory(JoinReq.Ssid, pApCliEntry->WscControl.WscSsid.Ssid, JoinReq.SsidLen);
+        JoinReq.SsidLen = pAd->ApCfg.ApCliTab[ifIndex].WscControl.WscSsid.SsidLength;
+		NdisMoveMemory(JoinReq.Ssid, pAd->ApCfg.ApCliTab[ifIndex].WscControl.WscSsid.Ssid, JoinReq.SsidLen);
     }
     else
 #endif /* WSC_AP_SUPPORT */
-	if (pApCliEntry->CfgSsidLen != 0)
 	{
-		JoinReq.SsidLen = pApCliEntry->CfgSsidLen;
-		NdisMoveMemory(&(JoinReq.Ssid), pApCliEntry->CfgSsid, JoinReq.SsidLen);
-	}
+#ifdef WH_EZ_SETUP
+		if((IS_EZ_SETUP_ENABLED(&pApCliEntry->wdev)) && (!attempt_same_peer) && !pApCliEntry->wdev.ez_driver_params.ez_wps_reconnect){
+			EZ_DEBUG(DBG_CAT_MLME, DBG_SUBCAT_ALL, DBG_LVL_TRACE,(" %s(apcli%d) Band = %d-->\n", __FUNCTION__, pApCliEntry->wdev.func_idx, pApCliEntry->wdev.channel > 14));
+		
+			if (ez_join_timeout_handle(pAd, ifIndex)== FALSE)
+				goto Fail;
+		}
+			
+		if (IS_EZ_SETUP_ENABLED(&pApCliEntry->wdev) && pApCliEntry->wdev.ez_driver_params.ez_wps_reconnect) {
+			COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->wdev.ez_driver_params.ez_wps_bssid);	
+		}
+#endif
 
-	if (JoinReq.SsidLen <= MAX_LEN_OF_SSID)
+#ifdef APCLI_OWE_SUPPORT
+/*Configure OWE ssid and bssid Join request parameters */
+		if (pApCliEntry->wdev.AuthMode == Ndis802_11AuthModeOWE && (pApCliEntry->owe_trans_ssid_len != 0)) {
+			JoinReq.SsidLen = pApCliEntry->owe_trans_ssid_len;
+			NdisMoveMemory(&(JoinReq.Ssid), pApCliEntry->owe_trans_ssid, JoinReq.SsidLen);
+			COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->owe_trans_bssid);
+		} else
+#endif
+		if (pApCliEntry->CfgSsidLen != 0)
+		{
+			JoinReq.SsidLen = pApCliEntry->CfgSsidLen;
+			NdisMoveMemory(&(JoinReq.Ssid), pApCliEntry->CfgSsid, JoinReq.SsidLen);
+		}
+	}
+#ifdef WH_EZ_SETUP
+	if (IS_EZ_SETUP_ENABLED(&pApCliEntry->wdev))
 	{
-		char SSID[MAX_LEN_OF_SSID + 1] = {0};
+		if (!MAC_ADDR_EQUAL(pApCliEntry->CfgApCliBssid, ZERO_MAC_ADDR))
+		{
+			COPY_MAC_ADDR(JoinReq.Bssid, pApCliEntry->CfgApCliBssid);
+		}
 
-		snprintf(SSID, JoinReq.SsidLen + 1, "%s", JoinReq.Ssid);
-		printk(KERN_INFO "AP-Client probe: SSID=%s, BSSID=%02x:%02x:%02x:%02x:%02x:%02x\n",
-			SSID, PRINT_MAC(JoinReq.Bssid));
+		if(IS_SINGLE_CHIP_DBDC(pAd))
+		{
+			if (!(ez_update_connection_permission(pAd, &pApCliEntry->wdev, EZ_DISALLOW_ALL_ALLOW_ME))){
+				ASSERT(FALSE);
+				*pCurrState = APCLI_CTRL_DISCONNECTED;
+				goto Fail;
+			}
+		}
 	}
+#endif	
 
+	DBGPRINT(RT_DEBUG_TRACE, ("(%s) Probe Ssid=%s, Bssid=%02x:%02x:%02x:%02x:%02x:%02x\n",
+		__FUNCTION__, JoinReq.Ssid, JoinReq.Bssid[0], JoinReq.Bssid[1], JoinReq.Bssid[2],
+		JoinReq.Bssid[3], JoinReq.Bssid[4], JoinReq.Bssid[5]));
 	MlmeEnqueue(pAd, APCLI_SYNC_STATE_MACHINE, APCLI_MT2_MLME_PROBE_REQ,
 		sizeof(APCLI_MLME_JOIN_REQ_STRUCT), &JoinReq, ifIndex);
 
 	return;
+
+#ifdef WH_EZ_SETUP
+Fail:
+
+	if (IS_EZ_SETUP_ENABLED((&pAd->ApCfg.ApCliTab[ifIndex].wdev))){
+
+		ez_restore_channel_config(&pAd->ApCfg.MBSSID[ifIndex].wdev);
+		NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].CfgSsid,MAX_LEN_OF_SSID);
+		pAd->ApCfg.ApCliTab[ifIndex].CfgSsidLen = 0;
+		pAd->ApCfg.ApCliTab[ifIndex].CfgSsidLen = pAd->ApCfg.MBSSID[ifIndex].SsidLen;
+		NdisCopyMemory(pAd->ApCfg.ApCliTab[ifIndex].CfgSsid,pAd->ApCfg.MBSSID[ifIndex].Ssid,pAd->ApCfg.MBSSID[ifIndex].SsidLen);
+		//Clear scan entry as Join timeout may happen if bss entry is stale.
+		BssTableInit(&pAd->ScanTab);
+		*pCurrState = APCLI_CTRL_DISCONNECTED;
+		if (!ez_update_connection_permission(pAd,&pAd->ApCfg.ApCliTab[ifIndex].wdev,EZ_ALLOW_ALL))
+		{
+			ASSERT(FALSE);
+		}
+
+	}
+#endif
+	
 }
 
 /* 
@@ -825,11 +968,60 @@ static VOID ApCliCtrlProbeRspAction(
 
 		/* start Authentication Req. */
 		/* If AuthMode is Auto, try shared key first */
+#ifdef APCLI_SAE_SUPPORT
+		if (pApCliEntry->pre_mac_entry.AuthMode == Ndis802_11AuthModeWPA3PSK) {
+			UCHAR if_addr[MAC_ADDR_LEN];
+			UCHAR pmkid[80];
+			UCHAR pmk[LEN_PMK];
+			UCHAR has_pmkid = FALSE;
+
+			NdisZeroMemory(if_addr, MAC_ADDR_LEN);
+#ifdef MAC_REPEATER_SUPPORT
+			if (CliIdx != 0xFF)
+				NdisCopyMemory(if_addr, &pApCliEntry->RepeaterCli[CliIdx].CurrentAddress, MAC_ADDR_LEN);
+			else
+#endif /* MAC_REPEATER_SUPPORT */
+				NdisCopyMemory(if_addr, &pApCliEntry->wdev.if_addr, MAC_ADDR_LEN);
+
+			if (sae_get_pmk_cache(&pAd->SaeCfg, if_addr, pApCliEntry->MlmeAux.Bssid, pmkid, pmk)) {
+				apcli_add_pmkid_cache(pAd, pApCliEntry->MlmeAux.Bssid,
+					pmkid, pmk, LEN_PMK, ifIndex
+#ifdef MAC_REPEATER_SUPPORT
+					, CliIdx
+#endif
+					);
+				has_pmkid = TRUE;
+			}
+			if (has_pmkid == TRUE) {
+				COPY_MAC_ADDR(AuthReq.Addr, pApCliEntry->MlmeAux.Bssid);
+				AuthReq.Alg = AUTH_MODE_OPEN;
+				MTWF_LOG(DBG_CAT_SEC, CATSEC_SAE, DBG_LVL_OFF,
+						("(%s) - use pmkid\n", __func__));
+			} else {
+			COPY_MAC_ADDR(AuthReq.Addr, pApCliEntry->MlmeAux.Bssid);
+			AuthReq.Alg = AUTH_MODE_SAE;
+			MTWF_LOG(DBG_CAT_SEC, CATSEC_SAE, DBG_LVL_OFF,
+					("(%s) - use SAE\n", __func__));
+			}
+		} else
+
+#endif/* APCLI_SAE_SUPPORT */
+
 		if ((wdev->AuthMode == Ndis802_11AuthModeShared) ||
 			(wdev->AuthMode == Ndis802_11AuthModeAutoSwitch))
 			AuthReq.Alg = Ndis802_11AuthModeShared;
 		else
 			AuthReq.Alg = Ndis802_11AuthModeOpen;
+
+#ifdef WH_EZ_SETUP
+		if (IS_EZ_SETUP_ENABLED(wdev)
+#ifdef MAC_REPEATER_SUPPORT
+			&& (CliIdx == 0xFF)
+#endif /* MAC_REPEATER_SUPPORT */
+			&& pApCliEntry->MlmeAux.support_easy_setup) {
+			AuthReq.Alg = AUTH_MODE_EZ;
+		}
+#endif /* WH_EZ_SETUP */
 
 		AuthReq.Timeout = AUTH_TIMEOUT;
 #ifdef MAC_REPEATER_SUPPORT
@@ -842,6 +1034,13 @@ static VOID ApCliCtrlProbeRspAction(
 							__FUNCTION__, ifIndex, CliIdx));
 		}
 #endif /* MAC_REPEATER_SUPPORT */
+#ifdef APCLI_SAE_SUPPORT
+		if (AuthReq.Alg == AUTH_MODE_SAE)
+			MlmeEnqueue(pAd, APCLI_AUTH_STATE_MACHINE, APCLI_MT2_MLME_SAE_AUTH_REQ,
+				sizeof(MLME_AUTH_REQ_STRUCT), &AuthReq, ifIndex);
+		else
+#endif
+
 		MlmeEnqueue(pAd, APCLI_AUTH_STATE_MACHINE, APCLI_MT2_MLME_AUTH_REQ,
 			sizeof(MLME_AUTH_REQ_STRUCT), &AuthReq, ifIndex);
 	}
@@ -879,6 +1078,10 @@ static VOID ApCliCtrlAuthRspAction(
 	PAPCLI_STRUCT pApCliEntry;
 	USHORT ifIndex = (USHORT)(Elem->Priv);
 	PULONG pCurrState = NULL;
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	PULONG pAssocCurrState = NULL;
+	USHORT Timeout = ASSOC_TIMEOUT;
+#endif
 #ifdef MAC_REPEATER_SUPPORT
 	UCHAR CliIdx = 0xFF;
 #endif /* MAC_REPEATER_SUPPORT */
@@ -906,10 +1109,19 @@ static VOID ApCliCtrlAuthRspAction(
 						__FUNCTION__, ifIndex, CliIdx));
 
 		pCurrState = &pApCliEntry->RepeaterCli[CliIdx].CtrlCurrState;
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		pAssocCurrState = &pApCliEntry->RepeaterCli[CliIdx].AssocCurrState;
+#endif
 	}
 	else
 #endif /* MAC_REPEATER_SUPPORT */
+	{
 		pCurrState = &pApCliEntry->CtrlCurrState;
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		pAssocCurrState = &pApCliEntry->AssocCurrState;
+#endif
+	}
+
 
 	if(Status == MLME_SUCCESS)
 	{
@@ -923,32 +1135,29 @@ static VOID ApCliCtrlAuthRspAction(
 #endif /* MAC_REPEATER_SUPPORT */
 			pApCliEntry->AssocReqCnt = 0;
 
-#ifdef APCLI_CONNECTION_TRIAL
-		//if connection trying, wait until trialtimeout and enqueue Assoc REQ then.
-		//TrialCh == 0 means trial has not been triggered.
-		if (pApCliEntry->TrialCh == 0) {
-#endif /* APCLI_CONNECTION_TRIAL */
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		if (pApCliEntry->pre_mac_entry.AuthMode == Ndis802_11AuthModeWPA3PSK
+			|| pApCliEntry->pre_mac_entry.AuthMode == Ndis802_11AuthModeOWE) {
+			pAssocCurrState = ASSOC_IDLE;
+			Timeout = 5000;
+		}
+#endif
+
 
 		AssocParmFill(pAd, &AssocReq, pApCliEntry->MlmeAux.Bssid, pApCliEntry->MlmeAux.CapabilityInfo,
-			ASSOC_TIMEOUT, 5);
-#ifdef APCLI_CONNECTION_TRIAL
-		}
-#endif /* APCLI_CONNECTION_TRIAL */
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+			Timeout
+#else
+			ASSOC_TIMEOUT
+#endif
+			, 5);
 
 #ifdef MAC_REPEATER_SUPPORT
 		ifIndex = (USHORT)(Elem->Priv);
 #endif /* MAC_REPEATER_SUPPORT */
 
-#ifdef APCLI_CONNECTION_TRIAL
-		//if connection trying, wait until trialtimeout and enqueue Assoc REQ then.
-		//TrialCh == 0 means trial has not been triggered.
-		if (pApCliEntry->TrialCh == 0) {
-#endif /* APCLI_CONNECTION_TRIAL */
 		MlmeEnqueue(pAd, APCLI_ASSOC_STATE_MACHINE, APCLI_MT2_MLME_ASSOC_REQ,
 			sizeof(MLME_ASSOC_REQ_STRUCT), &AssocReq, ifIndex);
-#ifdef APCLI_CONNECTION_TRIAL
-		}
-#endif /* APCLI_CONNECTION_TRIAL */
 	} 
 	else
 	{
@@ -1017,6 +1226,9 @@ static VOID ApCliCtrlAuth2RspAction(
 	PAPCLI_STRUCT pApCliEntry;
 	USHORT ifIndex = (USHORT)(Elem->Priv);
 	PULONG pCurrState = NULL;
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	PULONG pAssocCurrState = NULL;
+#endif
 #ifdef MAC_REPEATER_SUPPORT
 	UCHAR CliIdx = 0xFF;
 #endif /* MAC_REPEATER_SUPPORT */
@@ -1038,11 +1250,19 @@ static VOID ApCliCtrlAuth2RspAction(
 
 	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
 #ifdef MAC_REPEATER_SUPPORT
-	if (CliIdx != 0xFF)
+	if (CliIdx != 0xFF) {
 		pCurrState = &pApCliEntry->RepeaterCli[CliIdx].CtrlCurrState;
-	else
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		pAssocCurrState = &pApCliEntry->RepeaterCli[CliIdx].AssocCurrState;
+#endif
+	} else
 #endif /* MAC_REPEATER_SUPPORT */
+	{
 		pCurrState = &pApCliEntry->CtrlCurrState;
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		pAssocCurrState = &pApCliEntry->AssocCurrState;
+#endif
+	}
 	if(Status == MLME_SUCCESS)
 	{
 		DBGPRINT(RT_DEBUG_TRACE, ("(%s) Auth2 Rsp Success.\n", __FUNCTION__));
@@ -1145,6 +1365,9 @@ static VOID ApCliCtrlAuthReqTimeoutAction(
 			NdisZeroMemory(pApCliEntry->MlmeAux.Bssid, MAC_ADDR_LEN);
 			NdisZeroMemory(pApCliEntry->MlmeAux.Ssid, MAX_LEN_OF_SSID);
 			pApCliEntry->AuthReqCnt = 0;
+#ifdef APCLI_OWE_SUPPORT
+			apcli_reset_owe_parameters(pAd, ifIndex);
+#endif
 		
 #ifdef APCLI_AUTO_CONNECT_SUPPORT
 		if ((pAd->ApCfg.ApCliAutoConnectRunning == TRUE)
@@ -1309,6 +1532,53 @@ static VOID ApCliCtrlAssocRspAction(
 		else
 #endif /* MAC_REPEATER_SUPPORT */
 		pApCliEntry->Valid = FALSE;
+
+#ifdef APCLI_SAE_SUPPORT
+		if (Status == MLME_INVALID_PMKID) {
+			UCHAR if_addr[MAC_ADDR_LEN];
+			INT CachedIdx;
+			UCHAR pmkid[80];
+			UCHAR pmk[LEN_PMK];
+
+#ifdef MAC_REPEATER_SUPPORT
+			if (CliIdx != 0xFF)
+				NdisCopyMemory(if_addr, &pApCliEntry->RepeaterCli[CliIdx].CurrentAddress, MAC_ADDR_LEN);
+			else
+#endif /* MAC_REPEATER_SUPPORT */
+				NdisCopyMemory(if_addr, &pApCliEntry->wdev.if_addr, MAC_ADDR_LEN);
+
+/*Received PMK invalid status from AP delete entry from SavedPMK and delete SAE instance*/
+
+
+			if (pApCliEntry->pre_mac_entry.AuthMode == Ndis802_11AuthModeWPA3PSK &&
+				sae_get_pmk_cache(&pAd->SaeCfg, if_addr, pApCliEntry->MlmeAux.Bssid, pmkid, pmk)
+				) {
+
+				CachedIdx = apcli_search_pmkid_cache(pAd, pApCliEntry->MlmeAux.Bssid, ifIndex
+#ifdef MAC_REPEATER_SUPPORT
+					, CliIdx
+#endif
+					);
+
+				if (CachedIdx != INVALID_PMKID_IDX) {
+					SAE_INSTANCE *pSaeIns =
+						search_sae_instance(&pAd->SaeCfg, if_addr, pApCliEntry->MlmeAux.Bssid);
+
+					MTWF_LOG(DBG_CAT_SEC, CATSEC_SAE, DBG_LVL_ERROR,
+						("[SAE]Reconnection falied with pmkid ,delete cache entry and sae instance\n"));
+					if (pSaeIns != NULL)
+						delete_sae_instance(pSaeIns);
+
+					apcli_delete_pmkid_cache(pAd, pApCliEntry->MlmeAux.Bssid, ifIndex
+#ifdef MAC_REPEATER_SUPPORT
+						, CliIdx
+#endif
+						);
+				}
+			}
+		}
+#endif/*APCLI_SAE_SUPPORT*/
+
 		
 #ifdef APCLI_AUTO_CONNECT_SUPPORT
 		if ((pAd->ApCfg.ApCliAutoConnectRunning == TRUE)
@@ -1502,6 +1772,100 @@ static VOID ApCliCtrlDisconnectReqAction(
 	PAPCLI_STRUCT pApCliEntry;
 	USHORT ifIndex = (USHORT)(Elem->Priv);
 	PULONG pCurrState = NULL;
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	PULONG pAuthCurrState = NULL;
+#endif
+	BOOLEAN bValid = FALSE;
+#ifdef MAC_REPEATER_SUPPORT
+	UCHAR CliIdx = 0xFF;
+#endif /* MAC_REPEATER_SUPPORT */
+
+	DBGPRINT(RT_DEBUG_TRACE, ("(%s) MLME Request disconnect.\n", __FUNCTION__));
+
+	if ((ifIndex >= MAX_APCLI_NUM)
+#ifdef MAC_REPEATER_SUPPORT
+		&& (ifIndex < 64)
+#endif /* MAC_REPEATER_SUPPORT */
+		)
+		return;
+
+#ifdef MAC_REPEATER_SUPPORT
+	if (ifIndex >= 64)
+	{
+		CliIdx = ((ifIndex - 64) % 16);
+		ifIndex = ((ifIndex - 64) / 16);
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		pAuthCurrState = &pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].AuthCurrState;
+#endif
+		pCurrState = &pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CtrlCurrState;
+	}
+	else
+#endif /* MAC_REPEATER_SUPPORT */
+	{
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		pAuthCurrState = &pAd->ApCfg.ApCliTab[ifIndex].AuthCurrState;
+#endif
+		pCurrState = &pAd->ApCfg.ApCliTab[ifIndex].CtrlCurrState;
+	}
+
+	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
+
+#ifdef MAC_REPEATER_SUPPORT
+	if (CliIdx != 0xFF)
+		bValid = pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliValid;
+	else
+#endif /* MAC_REPEATER_SUPPORT */
+		bValid = pApCliEntry->Valid;
+
+#ifdef MAC_REPEATER_SUPPORT
+	ifIndex = (USHORT)(Elem->Priv);
+#endif /* MAC_REPEATER_SUPPORT */
+
+	DBGPRINT(RT_DEBUG_ERROR, ("(%s) 2. Before do ApCliLinkDown.\n", __FUNCTION__));
+	if (bValid)
+		ApCliLinkDown(pAd, ifIndex);
+
+	/* set the apcli interface be invalid. */
+#ifdef MAC_REPEATER_SUPPORT
+	if (CliIdx != 0xFF)
+	{
+		ifIndex = ((ifIndex - 64) / 16);
+		RTMPRemoveRepeaterEntry(pAd, ifIndex, CliIdx);
+	}
+	else
+#endif /* MAC_REPEATER_SUPPORT */
+	{
+	pApCliEntry->Valid = FALSE;
+
+	/* clear MlmeAux.Ssid and Bssid. */
+		NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Bssid, MAC_ADDR_LEN);
+		pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.SsidLen = 0;
+		NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Ssid, MAX_LEN_OF_SSID);
+		pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Rssi = 0;
+	}
+	{
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+		*pAuthCurrState = AUTH_REQ_IDLE;
+#endif
+		*pCurrState = APCLI_CTRL_DISCONNECTED;
+	}
+
+	return;
+}
+
+/* 
+    ==========================================================================
+    Description:
+        APCLI MLME Peer DeAssoc Req state machine procedure
+    ==========================================================================
+ */
+static VOID ApCliCtrlPeerDeAssocReqAction(
+	IN PRTMP_ADAPTER pAd, 
+	IN MLME_QUEUE_ELEM *Elem)
+{
+	PAPCLI_STRUCT pApCliEntry;
+	USHORT ifIndex = (USHORT)(Elem->Priv);
+	PULONG pCurrState = NULL;
 	BOOLEAN bValid = FALSE;
 #ifdef MAC_REPEATER_SUPPORT
 	UCHAR CliIdx = 0xFF;
@@ -1561,118 +1925,31 @@ static VOID ApCliCtrlDisconnectReqAction(
 		pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.SsidLen = 0;
 		NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Ssid, MAX_LEN_OF_SSID);
 		pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Rssi = 0;
+#ifdef APCLI_OWE_SUPPORT
+		apcli_reset_owe_parameters(pAd, ifIndex);
+#endif
+
 	}
 
-	*pCurrState = APCLI_CTRL_DISCONNECTED;
-
-	return;
-}
-
-/* 
-    ==========================================================================
-    Description:
-        APCLI MLME Peer DeAssoc Req state machine procedure
-    ==========================================================================
- */
-static VOID ApCliCtrlPeerDeAssocReqAction(
-	IN PRTMP_ADAPTER pAd, 
-	IN MLME_QUEUE_ELEM *Elem)
-{
-	PAPCLI_STRUCT pApCliEntry;
-	USHORT ifIndex = (USHORT)(Elem->Priv);
-	PULONG pCurrState = NULL;
-	BOOLEAN bValid = FALSE;
-#ifdef MAC_REPEATER_SUPPORT
-		UCHAR CliIdx = 0xFF;
-#endif /* MAC_REPEATER_SUPPORT */
-
-	printk(KERN_INFO "AP-Client: disconnected by peer\n");
-
-	if ((ifIndex >= MAX_APCLI_NUM)
-#ifdef MAC_REPEATER_SUPPORT
-		&& (ifIndex < 64)
-#endif /* MAC_REPEATER_SUPPORT */
+#ifdef WH_EZ_SETUP
+	if( (IS_EZ_SETUP_ENABLED(&pApCliEntry->wdev)) && 
+		( (*pCurrState == APCLI_CTRL_AUTH) || (*pCurrState == APCLI_CTRL_AUTH_2) ||(*pCurrState == APCLI_CTRL_ASSOC) || 
+		  (pApCliEntry->MlmeAux.attempted_candidate_index != EZ_INDEX_NOT_FOUND)
+#ifdef WSC_AP_SUPPORT
+		  || ((pApCliEntry->WscControl.WscConfMode != WSC_DISABLE) && (pApCliEntry->WscControl.bWscTrigger == TRUE))
+#endif	  
+		  || (pApCliEntry->wdev.ez_driver_params.ez_wps_reconnect)
 		)
-		return;
-
-#ifdef MAC_REPEATER_SUPPORT
-	if (ifIndex >= 64)
+	  )
 	{
-		CliIdx = ((ifIndex - 64) % 16);
-		ifIndex = ((ifIndex - 64) / 16);
-		pCurrState = &pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CtrlCurrState;
-	}
-	else
-#endif /* MAC_REPEATER_SUPPORT */
-	pCurrState = &pAd->ApCfg.ApCliTab[ifIndex].CtrlCurrState;
-
-	pApCliEntry = &pAd->ApCfg.ApCliTab[ifIndex];
-
-#ifdef MAC_REPEATER_SUPPORT
-	if (CliIdx == 0xFF)
+		EZ_DEBUG(DBG_CAT_CLIENT, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("(%s) Connection attempt failed by peer\n", __FUNCTION__));		
+		MlmeEnqueue(pAd, APCLI_CTRL_STATE_MACHINE, APCLI_CTRL_JOIN_FAIL,0, NULL, ifIndex);
+		RTMP_MLME_HANDLER(pAd);
+	}else
+#endif
 	{
-		UCHAR index;
-
-		for(index = 0; index < MAX_EXT_MAC_ADDR_SIZE; index++)
-		{
-			if (pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[index].CliEnable)
-			{
-				RTMPRemoveRepeaterDisconnectEntry(pAd, ifIndex, index);
-				RTMPRemoveRepeaterEntry(pAd, ifIndex, index);
-			}
-		}
+		*pCurrState = APCLI_CTRL_DISCONNECTED;
 	}
-#endif /* MAC_REPEATER_SUPPORT */
-
-#ifdef MAC_REPEATER_SUPPORT
-	if (CliIdx != 0xFF)
-		bValid = pAd->ApCfg.ApCliTab[ifIndex].RepeaterCli[CliIdx].CliValid;
-	else
-#endif /* MAC_REPEATER_SUPPORT */
-	bValid = pApCliEntry->Valid;
-
-#ifdef MAC_REPEATER_SUPPORT
-	ifIndex = (USHORT)(Elem->Priv);
-#endif /* MAC_REPEATER_SUPPORT */
-
-	if (bValid)
-		ApCliLinkDown(pAd, ifIndex);
-
-#ifdef APCLI_AUTO_CONNECT_SUPPORT
-	if ((pAd->ApCfg.ApCliAutoConnectRunning == TRUE)
-#ifdef MAC_REPEATER_SUPPORT
-		&& (CliIdx == 0xFF)
-#endif /* MAC_REPEATER_SUPPORT */
-		)
-	{
-		PMAC_TABLE_ENTRY pMacEntry;
-		pMacEntry = &pAd->MacTab.Content[pApCliEntry->MacTabWCID];
-		if (pMacEntry->PortSecured == WPA_802_1X_PORT_NOT_SECURED)
-			ApCliSwitchCandidateAP(pAd, ifIndex);
-	}
-#endif /* APCLI_AUTO_CONNECT_SUPPORT */	
-
-	/* set the apcli interface be invalid. */
-#ifdef MAC_REPEATER_SUPPORT
-	if (CliIdx != 0xFF)
-	{
-		ifIndex = ((ifIndex - 64) / 16);
-		RTMPRemoveRepeaterEntry(pAd, ifIndex, CliIdx);
-	}
-	else
-#endif /* MAC_REPEATER_SUPPORT */
-	{
-	pApCliEntry->Valid = FALSE;
-
-	/* clear MlmeAux.Ssid and Bssid. */
-		NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Bssid, MAC_ADDR_LEN);
-		pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.SsidLen = 0;
-		NdisZeroMemory(pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Ssid, MAX_LEN_OF_SSID);
-		pAd->ApCfg.ApCliTab[ifIndex].MlmeAux.Rssi = 0;
-	}
-
-	*pCurrState = APCLI_CTRL_DISCONNECTED;
-
 	return;
 }
 
@@ -2092,4 +2369,3 @@ static VOID ApCliCtrlTrialConnectAction(
 }
 #endif /* APCLI_CONNECTION_TRIAL */
 #endif /* APCLI_SUPPORT */
-

@@ -164,3 +164,28 @@ config  MT76X2_AP_ADJ_PWR_CONSUMPTION
 	depends on RT_FIRST_IF_MT7620
 	default n
 
+
+config MT76X2_AP_SECURITY_IMPROVEMENT_SUPPORT
+	bool "WPA2 security improvement support"
+	depends on MT76X2_AP
+	default y
+	---help---
+	  WPA2 security improvement support
+
+config MT76X2_AP_WPA3_SUPPORT
+	bool "WPA3 support"
+	select MT76X2_AP_SECURITY_IMPROVEMENT_SUPPORT
+	select RT_80211W_PMF
+	depends on MT76X2_AP
+	default y
+	---help---
+	  WPA3 support (SAE)
+
+config MT76X2_AP_OWE_SUPPORT
+	bool "Enhanced Open/OWE support"
+	select MT76X2_AP_SECURITY_IMPROVEMENT_SUPPORT
+	select RT_80211W_PMF
+	depends on MT76X2_AP
+	default n
+	---help---
+	  Enhanced Open/OWE support

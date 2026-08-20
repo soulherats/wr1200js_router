@@ -24,36 +24,87 @@
  */
  
 #include	"rt_config.h"
-
-#ifdef CUSTOMER_DCC_FEATURE
-MultiplicationShiftFactor RateMultiplicationShiftFactor[224];
+#include "ap.h"
+#ifdef NEW_IXIA_METHOD
+char *tdrop_reason[MAX_TDROP_RESON] = {
+	"NULL",
+	"INVALID_PKT_LEN",
+	"INVALID_TR_WCID",
+	"INVALID_TR_ENTRY",
+	"INVALID_WDEV",
+	"INVALID_ETH_TYPE",
+	"DROP_PORT_SECURE",
+	"DROP_PSQ_FULL",
+	"DROP_TXQ_FULL",
+	"DROP_TX_JAM",
+	"DROP_TXQ_ENQ_FAIL",
+	"DROP_TXQ_ENQ_PS ",
+	"DROP_HW_RESET",
+	"DROP_80211H_MODE",
+	"DROP_BLK_INFO_ERROR",
+};
+char *rdrop_reason[MAX_RDROP_RESON] = {
+	"RPKT_SUCCESS",
+	"ALREADY_IN_ORDER",
+	"DUP_SEQ_PKT",
+	"DROP_OLD_PKT",
+	"DROP_NO_BUF",
+	"DROP_DUP_FRAME",
+	"DROP_NOT_ALLOW",
+	"DROP_RING_FULL",
+	"DROP_DATA_SIZE",
+	"DROP_INFO_NULL",
+	"DROP_RXD_ERROR",
+};
 #endif
 
+#ifdef APCLI_OWE_SUPPORT
+#define OWETRANSIE_LINE_LEN	(10)	/*OWETranIe*/
+#endif
 
-INT SetManualTxOPThreshold(RTMP_ADAPTER *pAd, PSTRING arg)
+#ifdef DYNAMIC_WMM
+INT SetDynamicWMM(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
+{
+	pAd->CommonCfg.DynamicWmm = (UCHAR) simple_strtol(arg, 0, 10);
+	DBGPRINT(RT_DEBUG_OFF, ("CURRENT: Set DynamicWMM = %d \n", pAd->CommonCfg.DynamicWmm));
+
+	return TRUE;
+}
+#endif
+
+#ifdef INTERFERENCE_RA_SUPPORT
+INT SetInterfRA(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
+{
+	pAd->CommonCfg.Interfra = (UCHAR) simple_strtol(arg, 0, 10);
+	DBGPRINT(RT_DEBUG_OFF, ("CURRENT: Set InterfRA = %d \n", pAd->CommonCfg.Interfra));
+
+	return TRUE;
+}
+#endif /* DYNAMIC_WMM */
+ 
+
+INT SetManualTxOPThreshold(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 {
     pAd->CommonCfg.ManualTxopThreshold = (UCHAR) simple_strtol(arg, 0, 10);
-	DBGPRINT(RT_DEBUG_OFF, ("CURRENT: Set ManualTxOP TP Threshold = %lu (Mbps)\n", 
-		pAd->CommonCfg.ManualTxopThreshold));
+    DBGPRINT(RT_DEBUG_OFF, ("CURRENT: Set ManualTxOP TP Threshold = %lu (Mbps)\n", pAd->CommonCfg.ManualTxopThreshold));
 
     return TRUE;
 }
 
 
-INT SetManualTxOPUpBound(RTMP_ADAPTER *pAd, PSTRING arg)
+INT SetManualTxOPUpBound(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 {
     pAd->CommonCfg.ManualTxopUpBound = (UCHAR) simple_strtol(arg, 0, 10);
-	DBGPRINT(RT_DEBUG_OFF, ("CURRENT: Set ManualTxOP Traffic Upper Bound = %d (Ratio)\n", 
-		pAd->CommonCfg.ManualTxopUpBound));
+    DBGPRINT(RT_DEBUG_OFF, ("CURRENT: Set ManualTxOP Traffic Upper Bound = %d (Ratio)\n", pAd->CommonCfg.ManualTxopUpBound));
 
     return TRUE;
 }
 
-INT SetManualTxOPLowBound(RTMP_ADAPTER *pAd, PSTRING arg)
+
+INT SetManualTxOPLowBound(RTMP_ADAPTER *pAd, RTMP_STRING *arg)
 {
     pAd->CommonCfg.ManualTxopLowBound = (UCHAR) simple_strtol(arg, 0, 10);
-    DBGPRINT(RT_DEBUG_OFF, ("CURRENT: Set ManualTxOP Traffic Low Bound = %d (Ratio)\n",
-		pAd->CommonCfg.ManualTxopLowBound));
+    DBGPRINT(RT_DEBUG_OFF, ("CURRENT: Set ManualTxOP Traffic Low Bound = %d (Ratio)\n", pAd->CommonCfg.ManualTxopLowBound));
 
     return TRUE;
 }
@@ -2593,13 +2644,23 @@ PSTRING GetAuthMode(CHAR auth)
 	if(auth == Ndis802_11AuthModeWPA1WPA2)
     	return "WPA1WPA2";
 	if(auth == Ndis802_11AuthModeWPA1PSKWPA2PSK)
-    	return "WPA1PSKWPA2PSK";
+		return "WPAPSKWPA2PSK";
 #ifdef WAPI_SUPPORT
 	if(auth == Ndis802_11AuthModeWAICERT)
     	return "WAI-CERT";
 	if(auth == Ndis802_11AuthModeWAIPSK)
     	return "WAI-PSK";
 #endif /* WAPI_SUPPORT */
+#ifdef DOT11_SAE_SUPPORT
+	if (auth == Ndis802_11AuthModeWPA3PSK)
+		return "WPA3PSK";
+	if (auth == Ndis802_11AuthModeWPA2PSKWPA3PSK)
+		return "WPA2PSKWPA3PSK";
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	if (auth == Ndis802_11AuthModeOWE)
+		return "OWE";
+#endif
 	
     	return "UNKNOW";
 }		
@@ -3132,65 +3193,108 @@ VOID RTMPIoctlGetOUI(
 }
 
 #if defined (AP_SCAN_SUPPORT) || defined (CONFIG_STA_SUPPORT)
+#define WPS_LINE_LEN	(4+5)
+#define BCNREPT_LINE_LEN	(10)
+
+static BOOLEAN ui_ascii2int(RTMP_STRING *in, UINT32 *out)
+{
+	UINT32 decimal_val, val;
+	CHAR *p, asc_val;
+
+	decimal_val = 0;
+	p = (char *)in;
+	while ((*p) != 0) {
+		val = 0;
+		asc_val = *p;
+		if ((asc_val >= '0') && (asc_val <= '9'))
+			val = asc_val - 48;
+		else
+			return FALSE;
+		decimal_val = (decimal_val * 10) + val;
+		p++;
+	}
+	*out = decimal_val;
+	return TRUE;
+}
+
 VOID RTMPIoctlGetSiteSurvey(
 	IN	PRTMP_ADAPTER	pAdapter, 
 	IN	RTMP_IOCTL_INPUT_STRUCT	*wrq)
 {
-	PSTRING		msg;
+	RTMP_STRING *msg;
 	INT 		i=0;	 
 	INT			WaitCnt;
-	INT         max_len = LINE_LEN;		
+	INT			Status = 0;
+    INT         max_len = LINE_LEN;		
 	BSS_ENTRY *pBss;
+	RTMP_STRING *this_char;
+	UINT32	bss_start_idx;
 	UINT32 TotalLen, BufLen = IW_SCAN_MAX_DATA;
+	INT last_msg_len = 0;
 	BSS_TABLE *pScanTab;
 #ifdef AIRPLAY_SUPPORT
 	UCHAR TargetSsid[MAX_LEN_OF_SSID+1];
 	UCHAR TargetSsidLen = 0;
-#endif /* AIRPLAY_SUPPORT */
+#endif /* AIRPLAY_SUPPORT */	
 
-#ifdef CONFIG_STA_SUPPORT
-#ifdef WSC_STA_SUPPORT
+#ifdef WSC_INCLUDED
 	max_len += WPS_LINE_LEN;
-#endif /* WSC_STA_SUPPORT */
-#ifdef DOT11R_FT_SUPPORT
-	max_len += DOT11R_LINE_LEN;
-#endif /* DOT11R_FT_SUPPORT */
-#endif /* CONFIG_STA_SUPPORT */
-#ifdef CUSTOMER_DCC_FEATURE
-	max_len += BSS_LOAD_LEN + SNR_LEN + N_SS_Len;
-#endif
+#endif /* WSC_INCLUDED */
+#ifdef MWDS
+	max_len += MWDS_LINE_LEN;
+#endif /* MWDS */
+#ifdef DOT11K_RRM_SUPPORT
+	max_len += BCNREPT_LINE_LEN;
+#endif /* DOT11K_RRM_SUPPORT */
 
 #ifdef AIRPLAY_SUPPORT
-	max_len += IS_UNICODE_SSID_LEN;
+		max_len += IS_UNICODE_SSID_LEN;
 #endif /* AIRPLAY_SUPPORT */
 
-	TotalLen = sizeof(CHAR)*((MAX_LEN_OF_BSS_TABLE)*max_len) + 100;
-#ifdef CUSTOMER_DCC_FEATURE
-	TotalLen += sizeof(CHAR)*((pAdapter->ChannelListNum)* CHANNEL_STATS_LEN) + 50;
-#endif
+	TotalLen = sizeof(CHAR)*((MAX_LEN_OF_BSS_TABLE + 1)*max_len) + 100;
 
 #ifdef AIRPLAY_SUPPORT
-	if (wrq->u.data.length > MAX_LEN_OF_SSID)
-	{
-                DBGPRINT(RT_DEBUG_TRACE, ("RTMPIoctlGetSiteSurvey - INPUT SSID LEN NOT CORRECT\n"));
-                return;
-    }
-
-	if (wrq->u.data.length > 0)
-	{
-		NdisZeroMemory(TargetSsid, sizeof(TargetSsid));
-		copy_from_user(TargetSsid, wrq->u.data.pointer, wrq->u.data.length);
-		TargetSsidLen = strlen(TargetSsid);
-		DBGPRINT(RT_DEBUG_TRACE, ("Filter the ScanRes by SSID --> %s (%d)\n", TargetSsid, TargetSsidLen));
-	}
-
-
+		if (wrq->u.data.length > MAX_LEN_OF_SSID)
+		{
+					DBGPRINT(RT_DEBUG_ERROR, ("RTMPIoctlGetSiteSurvey - INPUT SSID LEN NOT CORRECT\n"));
+					return;
+		}
+	
+		if (wrq->u.data.length > 0)
+		{
+			NdisZeroMemory(TargetSsid, sizeof(TargetSsid));
+			copy_from_user(TargetSsid, wrq->u.data.pointer, wrq->u.data.length);
+			TargetSsidLen = strlen(TargetSsid);
+			DBGPRINT(RT_DEBUG_TRACE, ("Filter the ScanRes by SSID --> %s (%d)\n", TargetSsid, TargetSsidLen));
+		}
+	
 #else
 	if (wrq->u.data.length == 0)
-		BufLen = IW_SCAN_MAX_DATA;
+		BufLen = IW_SCAN_MAX_DATA;	
 	else
-		BufLen = wrq->u.data.length;
+		/*BufLen = wrq->u.data.length;*/
+		BufLen = IW_SCAN_MAX_DATA;
 #endif /* AIRPLAY_SUPPORT */
+#ifdef APCLI_OWE_SUPPORT
+	max_len += OWETRANSIE_LINE_LEN;
+#endif
+	os_alloc_mem(NULL, (UCHAR **)&this_char, wrq->u.data.length + 1);
+	if (!this_char) {
+		MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+				("%s: Allocate memory fail!!!\n", __func__));
+		return;
+	}
+
+	if (copy_from_user(this_char, wrq->u.data.pointer, wrq->u.data.length)) {
+		MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s: copy_from_user() fail!!!\n", __func__));
+		os_free_mem(NULL, this_char);
+		return;
+	}
+	this_char[wrq->u.data.length] = 0;
+
+	if (ui_ascii2int(this_char, &bss_start_idx) == FALSE)
+		bss_start_idx = 0;
 
 	os_alloc_mem(NULL, (PUCHAR *)&msg, TotalLen);
 
@@ -3201,34 +3305,61 @@ VOID RTMPIoctlGetSiteSurvey(
 	}
 
 	memset(msg, 0 , TotalLen);
-	sprintf(msg,"%s","\n");
-	
+
+	if (pAdapter->ScanTab.BssNr == 0) {
+		sprintf(msg, "No BssInfo\n");
+		wrq->u.data.length = strlen(msg);
+		Status = copy_to_user(wrq->u.data.pointer, msg, wrq->u.data.length);
+		MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
+				("RTMPIoctlGetSiteSurvey - wrq->u.data.length = %d\n",
+				 wrq->u.data.length));
+		os_free_mem(NULL, (PUCHAR)msg);
+		os_free_mem(NULL, this_char);
+		return;
+	}
+
+	if (bss_start_idx > (pAdapter->ScanTab.BssNr - 1)) {
+		sprintf(msg, "BssInfo Idx(%d) is out of range(0~%d)\n",
+				bss_start_idx, (pAdapter->ScanTab.BssNr - 1));
+		wrq->u.data.length = strlen(msg);
+		Status = copy_to_user(wrq->u.data.pointer, msg, wrq->u.data.length);
+		MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
+				("RTMPIoctlGetSiteSurvey - wrq->u.data.length = %d\n",
+				 wrq->u.data.length));
+		os_free_mem(NULL, (PUCHAR)msg);
+		os_free_mem(NULL, this_char);
+		return;
+	}
+
+	//snprintf(msg, TotalLen, "%s", "\n");
+	sprintf(msg, "%s", "\n");
+	//sprintf(msg + strlen(msg), "Total=%-4d", pAdapter->ScanTab.BssNr);
+	//sprintf(msg + strlen(msg), "%s", "\n");
 #ifdef AIRPLAY_SUPPORT
-	sprintf(msg+strlen(msg),"%-4s%-33s%-4s%-20s%-23s%-9s%-7s%-7s%-3s\n",
-	    "Ch", "SSID", "UN", "BSSID", "Security", "Signal(%)", "W-Mode", " ExtCH"," NT");
+		sprintf(msg+strlen(msg),"%-4s%-33s%-4s%-20s%-23s%-9s%-7s%-7s%-3s\n",
+			"Ch", "SSID", "UN", "BSSID", "Security", "Siganl(%)", "W-Mode", " ExtCH"," NT");
 #else
-	sprintf(msg+strlen(msg),"%-4s%-33s%-20s%-23s%-9s%-12s%-7s%-3s\n",
-	    "Ch", "SSID", "BSSID", "Security", "Signal(%)", "W-Mode", " ExtCH"," NT");	
+	sprintf(msg + strlen(msg), "%-4s%-33s%-20s%-23s%-9s%-12s%-7s%-3s\n",
+		"Ch", "SSID", "BSSID", "Security", "Signal(%)", "W-Mode", " ExtCH", " NT");
 #endif /* AIRPLAY_SUPPORT */
-#ifdef CUSTOMER_DCC_FEATURE
-	sprintf(msg+strlen(msg)-1,"%-11s%-10s%-6s%-7s\n", " STA_COUNT", " MED_UTIL", " SNR0", " SNR1");
-	sprintf(msg+strlen(msg)-1,"%-4s\n"," Nss");
-#endif
+
 
 #ifdef WSC_INCLUDED
 	sprintf(msg+strlen(msg)-1,"%-4s%-5s\n", " WPS", " DPID");
 #endif /* WSC_INCLUDED */
 
-#ifdef CONFIG_STA_SUPPORT
-#ifdef DOT11R_FT_SUPPORT
-	sprintf(msg+strlen(msg)-1,"%-5s%-9s%-10s\n", " MDId", " FToverDS", " RsrReqCap");
-#endif /* DOT11R_FT_SUPPORT */
-#endif /* CONFIG_STA_SUPPORT */
+#ifdef DOT11K_RRM_SUPPORT
+	sprintf(msg+strlen(msg)-1, "%-10s\n", " BcnRept");
+#endif /* DOT11K_RRM_SUPPORT */
+
+#ifdef MWDS
+	sprintf(msg+strlen(msg)-1,"%-8s\n", " MWDSCap");
+#endif /* MWDS */
+#ifdef APCLI_OWE_SUPPORT
+	sprintf(msg + strlen(msg) - 1, "%-10s\n", " OWETranIe");
+#endif /* APCLI_OWE_SUPPORT */
 
 	WaitCnt = 0;
-#ifdef CONFIG_STA_SUPPORT
-	pAdapter->StaCfg.bSkipAutoScanConn = TRUE;
-#endif /* CONFIG_STA_SUPPORT */
 
 	while ((ScanRunning(pAdapter) == TRUE) && (WaitCnt++ < 200))
 		OS_WAIT(500);	
@@ -3236,45 +3367,37 @@ VOID RTMPIoctlGetSiteSurvey(
 	pScanTab = &pAdapter->ScanTab;
 	BssTableSortByRssi(pScanTab,FALSE);
 
-	for(i=0; i<pAdapter->ScanTab.BssNr ;i++)
+	for (i = bss_start_idx; i < pAdapter->ScanTab.BssNr; i++)
 	{
 		pBss = &pAdapter->ScanTab.BssEntry[i];
 		
 		if( pBss->Channel==0)
 			break;
 
-		if((strlen(msg)+100 ) >= BufLen)
-			break;
-
-#ifdef AIRPLAY_SUPPORT
-		if (TargetSsidLen > 0) 
-		{
-			if (strcmp(pBss->Ssid, TargetSsid) != 0)
-				continue;
-		}
-#endif /* AIRPLAY_SUPPORT */
-
-		RTMPCommSiteSurveyData(msg, pBss, TotalLen);
-#ifdef CUSTOMER_DCC_FEATURE
-		if(pBss->QbssLoad.bValid)
-		{
-			sprintf(msg+strlen(msg)-1," %-10u",pBss->QbssLoad.StaNum);
-			sprintf(msg+strlen(msg)," %-9u\n",pBss->QbssLoad.ChannelUtilization);
-		}
-		else
-		{
-			sprintf(msg+strlen(msg)-1,"%-11s"," NA ");
-			sprintf(msg+strlen(msg),"%-10s\n"," NA ");
-		}
-		sprintf(msg+strlen(msg)-1," %-6u%-6u\n", pBss->Snr0, pBss->Snr1);
-		if(pBss->HtCapabilityLen)
-		{
-			if(GetNumberofSpatialStreams(pBss->HtCapability))
-			sprintf(msg+strlen(msg)-1," %-3u\n",GetNumberofSpatialStreams(pBss->HtCapability));
-		}
-		else
-			sprintf(msg+strlen(msg)-1," %-3s\n","1");
+#ifdef APCLI_OWE_SUPPORT
+		if (pBss->hide_owe_bss == TRUE)
+			continue;
 #endif
+		if(last_msg_len < IW_SCAN_MAX_DATA) {
+			last_msg_len = strlen(msg);
+		} else {
+			DBGPRINT(RT_DEBUG_TRACE,("===[%s] *** last_msg_len = %d ***\n", __FUNCTION__, last_msg_len));
+		}
+		
+		DBGPRINT(RT_DEBUG_TRACE,("===[%s] i:%d last_msg_len = %d strlen(msg) = %d \n", __FUNCTION__, i, last_msg_len, strlen(msg)));
+		if((strlen(msg)+max_len ) >= BufLen)
+			break;
+		
+#ifdef AIRPLAY_SUPPORT
+				if (TargetSsidLen > 0) 
+				{
+					if (strcmp(pBss->Ssid, TargetSsid) != 0)
+						continue;
+				}
+#endif /* AIRPLAY_SUPPORT */
+		//sprintf(msg + strlen(msg), "%-4d", i);
+		RTMPCommSiteSurveyData(msg, pBss, TotalLen);
+		
 #ifdef WSC_INCLUDED
         /*WPS*/
         if (pBss->WpsAP & 0x01)
@@ -3283,60 +3406,42 @@ VOID RTMPIoctlGetSiteSurvey(
 			sprintf(msg+strlen(msg)-1,"%-4s", "  NO");
 
 		if (pBss->WscDPIDFromWpsAP == DEV_PASS_ID_PIN)
-			sprintf(msg+strlen(msg),"%-5s\n", " PIN");
+			sprintf(msg+strlen(msg), "%-5s\n", " PIN");
 		else if (pBss->WscDPIDFromWpsAP == DEV_PASS_ID_PBC)
-			sprintf(msg+strlen(msg),"%-5s\n", " PBC");
+			sprintf(msg+strlen(msg), "%-5s\n", " PBC");
 		else
-			sprintf(msg+strlen(msg),"%-5s\n", " ");
+			sprintf(msg+strlen(msg), "%-5s\n", " ");
 #endif /* WSC_INCLUDED */
+#ifdef DOT11K_RRM_SUPPORT
+		sprintf(msg+strlen(msg)-1, "%-7s\n", pBss->FromBcnReport ? " YES" : " NO");
+#endif /* DOT11K_RRM_SUPPORT */
+#ifndef MWDS
+		/*sprintf(msg+strlen(msg), "%-7s\n", pBss->FromBcnReport ? " YES" : " NO");*/
+#else
+		/*sprintf(msg+strlen(msg), "%-7s", pBss->FromBcnReport ? " YES" : " NO");*/
 
-#ifdef CONFIG_STA_SUPPORT
-#ifdef DOT11R_FT_SUPPORT
-		if (pBss->bHasMDIE)
-		{
-			sprintf(msg+strlen(msg)-1," %02x%02x", pBss->FT_MDIE.MdId[0], pBss->FT_MDIE.MdId[1]);
-			if (pBss->FT_MDIE.FtCapPlc.field.FtOverDs)
-				sprintf(msg+strlen(msg),"%-9s", " TRUE");
-			else
-				sprintf(msg+strlen(msg),"%-9s", " FALSE");
-			if (pBss->FT_MDIE.FtCapPlc.field.RsrReqCap)
-				sprintf(msg+strlen(msg),"%-10s\n", " TRUE");
-			else
-				sprintf(msg+strlen(msg),"%-10s\n", " FALSE");
-		}
-#endif /* DOT11R_FT_SUPPORT */
-#endif /* CONFIG_STA_SUPPORT */
-	}
-#ifdef CUSTOMER_DCC_FEATURE
-	{
-		INT32 channel_idx;
-		PCHANNELINFO pChannelInfo = &pAdapter->ChannelInfo;
-		sprintf(msg+strlen(msg),"\n%s\n\n", "Channel Statics:");
-		sprintf(msg+strlen(msg),"%-8s%-11s%-16s\n","Channel", "FALSE_CCA", "ChannelBusyTime");
-		if(pChannelInfo->ChannelNo == 0 && pChannelInfo->GetChannelInfo)
-		{
-			for (channel_idx = 0; channel_idx < pAdapter->ChannelListNum; channel_idx++)
-			{
-				sprintf(msg+strlen(msg),"%-8u%-11u%-16u\n", pAdapter->ChannelList[channel_idx].Channel, pChannelInfo->FalseCCA[channel_idx], pChannelInfo->chanbusytime[channel_idx]);
-			}
-		}
-		else if(pChannelInfo->GetChannelInfo)
-		{
-			channel_idx = pChannelInfo->ChannelNo - 1;
-			sprintf(msg+strlen(msg),"%-8u%-11u%-16u\n", pAdapter->ChannelList[channel_idx].Channel, pChannelInfo->FalseCCA[channel_idx], pChannelInfo->chanbusytime[channel_idx]);
-		}
-		pChannelInfo->GetChannelInfo = 0;
-	}
+		if (pBss->bSupportMWDS)
+			sprintf(msg+strlen(msg)-1, "%-4s\n", " YES");
+        else
+			sprintf(msg+strlen(msg)-1, "%-4s\n", " NO");
+#endif /* MWDS */
+#ifdef APCLI_OWE_SUPPORT
+		if (pBss->bhas_owe_trans_ie)
+			sprintf(msg + strlen(msg), "%-10s\n", " YES");
+		else
+			sprintf(msg + strlen(msg), "%-10s\n", " NO");
 #endif
 
-#ifdef CONFIG_STA_SUPPORT
-	pAdapter->StaCfg.bSkipAutoScanConn = FALSE;
-#endif /* CONFIG_STA_SUPPORT */
-	wrq->u.data.length = strlen(msg);
-	copy_to_user(wrq->u.data.pointer, msg, wrq->u.data.length);
+	}
+
+	if(strlen(msg) < IW_SCAN_MAX_DATA)
+		wrq->u.data.length = strlen(msg);
+	else 
+		wrq->u.data.length = last_msg_len;
+	/*Status =*/ copy_to_user(wrq->u.data.pointer, msg, wrq->u.data.length);
 
 	DBGPRINT(RT_DEBUG_TRACE, ("RTMPIoctlGetSiteSurvey - wrq->u.data.length = %d\n", wrq->u.data.length));
-	os_free_mem(NULL, (PUCHAR)msg);
+	os_free_mem(NULL, (PUCHAR)msg);	
 }
 #endif
 
@@ -6036,6 +6141,16 @@ INT	Show_AuthMode_Proc(
 	else if (AuthMode == Ndis802_11AuthModeWAIPSK)
 		snprintf(pBuf, BufLen, "\t%s", "WAI_PSK");				 
 #endif /* WAPI_SUPPORT */
+#ifdef DOT11_SAE_SUPPORT
+	else if (AuthMode == Ndis802_11AuthModeWPA3PSK)
+		snprintf(pBuf, BufLen, "\t%s", "WPA3PSK");
+	else if (AuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK)
+		snprintf(pBuf, BufLen, "\t%s", "WPA2PSKWPA3PSK");
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	else if (AuthMode == Ndis802_11AuthModeOWE)
+		snprintf(pBuf, BufLen, "\t%s", "OWE");
+#endif
 	else
 		snprintf(pBuf, BufLen, "\tUnknow Value(%d)", AuthMode);
 	

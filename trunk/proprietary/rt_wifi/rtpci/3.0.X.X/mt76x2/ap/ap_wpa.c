@@ -129,19 +129,20 @@ BOOLEAN RTMPCheckUcast(
 	struct wifi_dev *wdev;
 
 	ASSERT(pEntry);
-	ASSERT(pEntry->apidx < pAd->ApCfg.BssidNum);
+	ASSERT(pEntry->func_tb_idx < pAd->ApCfg.BssidNum);
 
-	apidx = pEntry->apidx;
+	apidx = pEntry->func_tb_idx;
 	wdev = &pAd->ApCfg.MBSSID[apidx].wdev;
 
 	pEntry->WepStatus = wdev->WepStatus;
     
+#ifndef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
 	if (eid_ptr->Len < 16)
 	{
 		DBGPRINT(RT_DEBUG_ERROR, ("[ERROR]RTMPCheckUcast : the length is too short(%d) \n", eid_ptr->Len));
 	    return FALSE;
 	}	
-
+#endif
 	/* Store STA RSN_IE capability */
 	pStaTmp = (PUCHAR)&eid_ptr->Octet[0];
 	if(eid_ptr->Eid == IE_WPA2)
@@ -169,8 +170,11 @@ BOOLEAN RTMPCheckUcast(
 
 	/* pointer to unicast cipher */
     pStaTmp += sizeof(USHORT);	
-			
-    if (eid_ptr->Len >= 16)
+#ifdef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
+	if (eid_ptr->Len >= 12)
+#else
+	if (eid_ptr->Len >= 16)
+#endif
     {
     	if (eid_ptr->Eid == IE_WPA)
     	{
@@ -301,7 +305,11 @@ BOOLEAN RTMPCheckUcast(
          FALSE otherwise
     ==========================================================================
 */
-BOOLEAN RTMPCheckAKM(PUCHAR sta_akm, PUCHAR ap_rsn_ie, INT iswpa2)
+BOOLEAN RTMPCheckAKM(PUCHAR sta_akm, PUCHAR ap_rsn_ie, INT iswpa2
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+			, NDIS_802_11_AUTHENTICATION_MODE APAuthMode, MAC_TABLE_ENTRY * pEntry
+#endif
+			)
 {
 	PUCHAR pTmp;
 	USHORT Count;
@@ -332,17 +340,56 @@ BOOLEAN RTMPCheckAKM(PUCHAR sta_akm, PUCHAR ap_rsn_ie, INT iswpa2)
     Count = cpu2le16(Count);		
 
     pTmp   += sizeof(USHORT);/*pointer to AKM cipher */
-    while (Count > 0)
-    {
+
+#ifdef DOT11_SAE_SUPPORT
+	if (APAuthMode == Ndis802_11AuthModeWPA3PSK || APAuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK) {
+
+		if (!iswpa2)
+			return FALSE;
+
+		if (NdisEqualMemory(sta_akm, &OUI_WPA2_AKM_SAE_SHA256, 4)) {
+			pEntry->AuthMode = Ndis802_11AuthModeWPA3PSK;
+			pEntry->key_deri_alg = SEC_KEY_DERI_SHA256;
+			CLIENT_STATUS_SET_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256);
+			return TRUE;
+		} else if (NdisEqualMemory(sta_akm, &OUI_WPA2_PSK_SHA256, 4)) {
+			pEntry->AuthMode = Ndis802_11AuthModeWPA2PSK;
+			pEntry->key_deri_alg = SEC_KEY_DERI_SHA256;
+			CLIENT_STATUS_SET_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256);
+			return TRUE;
+		} else if (NdisEqualMemory(sta_akm, &OUI_WPA2_PSK_AKM, 4)) {
+			pEntry->AuthMode = Ndis802_11AuthModeWPA2PSK;
+			pEntry->key_deri_alg = SEC_KEY_DERI_SHA1;
+			CLIENT_STATUS_CLEAR_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256);
+			return TRUE;
+		}
+
+	} else
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	if (APAuthMode == Ndis802_11AuthModeOWE) {
+		if (!iswpa2)
+			return FALSE;
+
+		if (NdisEqualMemory(sta_akm, &OUI_WPA2_AKM_OWE, 4)) {
+			pEntry->AuthMode = Ndis802_11AuthModeOWE;
+			pEntry->key_deri_alg = SEC_KEY_DERI_SHA256;
+			CLIENT_STATUS_SET_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256);
+			return TRUE;
+		}
+	} else
+#endif
+	{
+		while (Count > 0) {
 		/*rtmp_hexdump(RT_DEBUG_TRACE,"MBSS WPA_IE AKM ",pTmp,4); */
-		if(RTMPEqualMemory(sta_akm,pTmp,4))
-		   return TRUE;
-    	else
-		{
+			if (RTMPEqualMemory(sta_akm, pTmp, 4))
+				return TRUE;
+
 			pTmp += 4;
 			Count--;
+
 		}
-    }
+	}
     return FALSE;/* do not match the AKM */
 
 }
@@ -367,16 +414,17 @@ BOOLEAN RTMPCheckAUTH(
 	UCHAR 	apidx;
 
 	ASSERT(pEntry);
-	ASSERT(pEntry->apidx < pAd->ApCfg.BssidNum);
+	ASSERT(pEntry->func_tb_idx < pAd->ApCfg.BssidNum);
 
-	apidx = pEntry->apidx;
+	apidx = pEntry->func_tb_idx;
 
+#ifndef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
 	if (eid_ptr->Len < 16)
 	{
 		DBGPRINT(RT_DEBUG_ERROR, ("RTMPCheckAUTH ==> WPAIE len is too short(%d) \n", eid_ptr->Len));
-	    return FALSE;
-	}	
-
+		return FALSE;
+	}
+#endif
 	/* Store STA RSN_IE capability */
 	pStaTmp = (PUCHAR)&eid_ptr->Octet[0];
 	if(eid_ptr->Eid == IE_WPA2)
@@ -425,7 +473,11 @@ BOOLEAN RTMPCheckAUTH(
     	{
 			while (Count > 0)
 			{
-				if (RTMPCheckAKM(pStaTmp, &pAd->ApCfg.MBSSID[apidx].RSN_IE[0][0],0))
+				if (RTMPCheckAKM(pStaTmp, &pAd->ApCfg.MBSSID[apidx].RSN_IE[0][0], 0
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+					, pAd->ApCfg.MBSSID[apidx].wdev.AuthMode, pEntry
+#endif
+					))
 					return TRUE;
 	
 				pStaTmp += 4;
@@ -441,11 +493,24 @@ BOOLEAN RTMPCheckAUTH(
 				(pAd->ApCfg.MBSSID[apidx].wdev.AuthMode == Ndis802_11AuthModeWPA1PSKWPA2PSK))
 				IE_Idx = 1;
 
-			while (Count > 0)
-			{			
-				if (RTMPCheckAKM(pStaTmp, &pAd->ApCfg.MBSSID[apidx].RSN_IE[IE_Idx][0],1))
+			while (Count > 0) {
+				if (RTMPCheckAKM(pStaTmp, &pAd->ApCfg.MBSSID[apidx].RSN_IE[IE_Idx][0], 1
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+					, pAd->ApCfg.MBSSID[apidx].wdev.AuthMode, pEntry
+#endif
+					)) {
+#ifdef CONFIG_OWE_SUPPORT
+					if (pEntry->AuthMode == Ndis802_11AuthModeOWE) {
+						pEntry->key_deri_alg = SEC_KEY_DERI_SHA256;
+					/* OWE cannot derive key_deri_alg by OWE akm.
+					* it shall parse ECDH parameter to determine it.
+					* set a temporary alg here.
+					*/
+					}
+#endif
 					return TRUE;
-			
+				}
+
 				pStaTmp += 4;
 				Count--;
 			}
@@ -455,6 +520,223 @@ BOOLEAN RTMPCheckAUTH(
     return FALSE;
 }
 
+#if defined(CONFIG_SECURITY_IMPROVEMENT_SUPPORT) || defined(APCLI_SECURITY_IMPROVEMENT_SUPPORT)
+
+static BOOLEAN wpa_check_pmkid(
+	IN PUINT8 rsnie_ptr,
+	IN UINT rsnie_len,
+	IN NDIS_802_11_AUTHENTICATION_MODE StaAuthMode)
+{
+	UINT8 count = 0;
+	PUINT8 pBuf = NULL;
+
+	if (StaAuthMode == Ndis802_11AuthModeWPA2PSK) {
+		pBuf = WPA_ExtractSuiteFromRSNIE(rsnie_ptr, rsnie_len, PMKID_LIST, &count);
+
+		if (count > 0)
+			return FALSE;
+	}
+
+	return TRUE;
+}
+
+
+/* Ellis: not ready for WAPI */
+BOOLEAN wpa_rsne_sanity(
+	IN PUCHAR rsnie_ptr,
+	IN UCHAR rsnie_len,
+	OUT UCHAR *end_field)
+{
+	EID_STRUCT  *eid_ptr;
+	PUCHAR pStaTmp;
+	USHORT ver;
+	USHORT Count;
+	UCHAR len = 0;
+
+	eid_ptr = (EID_STRUCT *)rsnie_ptr;
+
+	if ((eid_ptr->Len + 2) != rsnie_len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : the len is invalid !!!\n", __func__));
+		return FALSE;
+	}
+
+	if (eid_ptr->Len < MIN_LEN_OF_RSNIE) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : len is too short(len = %d) !!!\n", __func__, eid_ptr->Len));
+		return FALSE;
+	}
+
+	/* Store STA RSN_IE capability */
+	pStaTmp = (PUCHAR)&eid_ptr->Octet[0];
+
+	/* check Element ID */
+	if (eid_ptr->Eid == IE_WPA2)
+		;
+	else if (eid_ptr->Eid == IE_WPA) {
+		/* skip OUI(4) */
+		pStaTmp += 4;
+		len += 4;
+	} else if (eid_ptr->Eid == IE_WAPI)
+		return TRUE;
+	if (eid_ptr->Eid != IE_WPA2 && eid_ptr->Eid != IE_WPA && eid_ptr->Eid != IE_WAPI) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : invalid IE=%d\n", __func__, eid_ptr->Eid));
+		return FALSE;
+	}
+
+	/* check version */
+	len += 2;
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : no version(len = %d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	}
+	NdisMoveMemory(&ver, pStaTmp, sizeof(ver));
+	ver = cpu2le16(ver);
+
+	if (ver != 1) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : unknown version(%d)\n", __func__, ver));
+		return FALSE;
+	}
+
+	if (eid_ptr->Len == len) {
+		/* None of the optional fields are included in the RSNE */
+		*end_field = RSN_FIELD_NONE;
+		return TRUE;
+	}
+
+	pStaTmp += sizeof(USHORT);
+
+	/* check group cipher suite */
+	len += LEN_OUI_SUITE;
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : group cipher is truncated(len = %d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	} else if (eid_ptr->Len == len) {
+		/* Group Data Cipher Suite are included in the RSNE */
+		*end_field = RSN_FIELD_GROUP_CIPHER;
+		return TRUE;
+	}
+
+	pStaTmp += LEN_OUI_SUITE;
+
+	/* check pairwise cipher suite */
+	len += 2;
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s :  pairwise cipher suite cnt is truncated(%d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	}
+
+	/* Store pairwise cipher count */
+	NdisMoveMemory(&Count, pStaTmp, sizeof(USHORT));
+	Count = cpu2le16(Count);
+
+	len += Count * LEN_OUI_SUITE;
+
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : Pairwise Cipher Suite is truncated(len %d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	} else if (eid_ptr->Len == len) {
+		/* Pairwise Cipher Suite are included in the RSNE */
+		*end_field = RSN_FIELD_PAIRWISE_CIPHER;
+		return TRUE;
+	}
+
+	pStaTmp += sizeof(USHORT) + Count * LEN_OUI_SUITE;
+
+	/* check akm suite */
+	len += 2;
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s :  akm suite cnt is truncated(%d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	}
+
+	/* Store akm count */
+	NdisMoveMemory(&Count, pStaTmp, sizeof(USHORT));
+	Count = cpu2le16(Count);
+
+	len += Count * LEN_OUI_SUITE;
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : Akm Suite is truncated(len %d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	} else if (eid_ptr->Len == len) {
+		/* akm Suite are included in the RSNE */
+		*end_field = RSN_FIELD_AKM;
+		return TRUE;
+	}
+
+	pStaTmp += sizeof(USHORT) + Count * LEN_OUI_SUITE;
+
+	/* check rsn capabilities */
+	len += 2;
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : RSN capabilities is truncated(len %d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	} else if (eid_ptr->Len == len) {
+		/* rsn capabilities are included in the RSNE */
+		*end_field = RSN_FIELD_RSN_CAP;
+		return TRUE;
+	}
+
+	pStaTmp += 2;
+
+	/* check PMKID */
+	len += 2;
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s :  pmkid cnt is truncated(%d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	}
+
+	/* Store pmkid count */
+	NdisMoveMemory(&Count, pStaTmp, sizeof(USHORT));
+	Count = cpu2le16(Count);
+
+	len += Count * 16;
+
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : PMKID is truncated(len %d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	} else if (eid_ptr->Len == len) {
+		/* PMKID are included in the RSNE */
+		*end_field = RSN_FIELD_PMKID;
+		return TRUE;
+	}
+
+	pStaTmp += 2 + Count * 16;
+
+
+#ifdef DOT11W_PMF_SUPPORT
+	/* check Group Management Cipher Suite*/
+	len += LEN_OUI_SUITE;
+	if (eid_ptr->Len < len) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : Group Management Cipher Suite is truncated(len %d)\n", __func__, eid_ptr->Len));
+		return FALSE;
+	} else if (eid_ptr->Len == len) {
+		/* PMKID are included in the RSNE */
+		*end_field = RSN_FIELD_GROUP_MGMT_CIPHER;
+		return TRUE;
+	}
+
+	pStaTmp += LEN_OUI_SUITE;
+#endif
+
+	MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
+			("%s : extensible element len %d\n", __func__, eid_ptr->Len - len));
+	*end_field = RSN_FIELD_EXTENSIBLE_ELE;
+	return TRUE;
+}
+#endif
 /*
     ==========================================================================
     Description:
@@ -472,27 +754,40 @@ UINT	APValidateRSNIE(
 {
 	UINT StatusCode = MLME_SUCCESS;
 	PEID_STRUCT  eid_ptr;
+#ifdef DOT11W_PMF_SUPPORT
 	INT	apidx;
-	PMULTISSID_STRUCT pMbss;
-
+	MULTISSID_STRUCT *pMbss;
+#endif /* DOT11W_PMF_SUPPORT */
+#ifdef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
+	UCHAR end_field = 0;
+#endif
 	if (rsnie_len == 0)
 		return MLME_SUCCESS;
 
 	eid_ptr = (PEID_STRUCT)pRsnIe;
-	if ((eid_ptr->Len + 2) != rsnie_len)
-	{
+#ifndef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
+	if ((eid_ptr->Len + 2) != rsnie_len) {
 		DBGPRINT(RT_DEBUG_ERROR, ("[ERROR]APValidateRSNIE : the len is invalid !!!\n"));
 		return MLME_UNSPECIFY_FAIL;
 	}
-
-	apidx = pEntry->apidx;
+#else
+	if (wpa_rsne_sanity(pRsnIe, rsnie_len, &end_field) == FALSE) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s : wpa_rsne_sanity fail\n", __func__));
+		return MLME_UNSPECIFY_FAIL;
+	}
+#endif
+#ifdef DOT11W_PMF_SUPPORT
+	apidx = pEntry->func_tb_idx;
 	pMbss = &pAd->ApCfg.MBSSID[apidx];
+#endif /* DOT11W_PMF_SUPPORT */
 
 #ifdef WAPI_SUPPORT
 	if (eid_ptr->Eid == IE_WAPI)	
 		return MLME_SUCCESS;
 #endif /* WAPI_SUPPORT */
 
+#ifndef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
 	/* check group cipher */
 	if (!RTMPCheckMcast(pAd, eid_ptr, pEntry))
 	{
@@ -512,14 +807,83 @@ UINT	APValidateRSNIE(
 	    StatusCode = MLME_INVALID_AKMP;
 	}                        
 #ifdef DOT11W_PMF_SUPPORT
-	else if (PMF_RsnCapableValidation(pAd, pRsnIe, rsnie_len, 
-                pMbss->PmfCfg.MFPC, pMbss->PmfCfg.MFPR, pEntry) != PMF_STATUS_SUCCESS)
+	else if (PMF_RsnCapableValidation(pAd, pRsnIe, rsnie_len,
+					pMbss->PmfCfg.MFPC, pMbss->PmfCfg.MFPR,
+#ifdef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
+					end_field,
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+					apidx,
+#endif
+					 pEntry) != PMF_STATUS_SUCCESS)
 	{
 		DBGPRINT(RT_DEBUG_ERROR, ("[PMF]%s : Invalid PMF Capability !!!\n", __FUNCTION__));
 	    StatusCode = MLME_ROBUST_MGMT_POLICY_VIOLATION;
 	}
 #endif /* DOT11W_PMF_SUPPORT */
 
+#else
+	/* check group cipher */
+	if (end_field >= RSN_FIELD_GROUP_CIPHER && !RTMPCheckMcast(pAd, eid_ptr, pEntry)) {
+		DBGPRINT(RT_DEBUG_ERROR, ("[ERROR]APValidateRSNIE : invalid group cipher !!!\n"));
+		StatusCode = MLME_INVALID_GROUP_CIPHER;
+	} else if (end_field < RSN_FIELD_GROUP_CIPHER
+		&& pMbss->wdev.GroupKeyWepStatus == Ndis802_11AESEnable)
+		pEntry->GroupKeyWepStatus = pMbss->wdev.GroupKeyWepStatus;
+	else if (end_field < RSN_FIELD_GROUP_CIPHER) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : invalid group cipher(peer use default cipher) !!!\n", __func__));
+		return MLME_INVALID_GROUP_CIPHER;
+	}
+
+	/* Check pairwise cipher */
+	if (end_field >= RSN_FIELD_PAIRWISE_CIPHER && !RTMPCheckUcast(pAd, eid_ptr, pEntry)) {
+		DBGPRINT(RT_DEBUG_ERROR, ("[ERROR]APValidateRSNIE : invalid pairwise cipher !!!\n"));
+		StatusCode = MLME_INVALID_PAIRWISE_CIPHER;
+	} else if (end_field < RSN_FIELD_PAIRWISE_CIPHER
+		&& pMbss->wdev.WepStatus == Ndis802_11AESEnable)
+		pEntry->WepStatus = pMbss->wdev.WepStatus;
+	else if (end_field < RSN_FIELD_PAIRWISE_CIPHER) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : invalid pairwise cipher(peer use default cipher) !!!\n", __func__));
+		return MLME_INVALID_PAIRWISE_CIPHER;
+	}
+
+	/* Check AKM */
+	if (end_field >= RSN_FIELD_AKM && !RTMPCheckAUTH(pAd, eid_ptr, pEntry)) {
+		DBGPRINT(RT_DEBUG_ERROR, ("[ERROR]APValidateRSNIE : invalid AKM !!!\n"));
+		StatusCode = MLME_INVALID_AKMP;
+	} else if (end_field < RSN_FIELD_AKM
+		&& pMbss->wdev.AuthMode == Ndis802_11AuthModeWPA2)
+		pEntry->AuthMode = pMbss->wdev.AuthMode;
+	else if (end_field < RSN_FIELD_AKM) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("[ERROR]%s : invalid AKM(peer use default akm) !!!\n", __func__));
+		return MLME_INVALID_AKMP;
+	}
+	/* Check PMKID */
+	if (end_field >= RSN_FIELD_PMKID && !wpa_check_pmkid(pRsnIe, rsnie_len, pEntry->AuthMode)) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("[ERROR]%s : invalid PMKID !!!\n", __func__));
+		return MLME_UNSPECIFY_FAIL;
+	}
+
+#ifdef DOT11W_PMF_SUPPORT
+	else if (PMF_RsnCapableValidation(pAd, pRsnIe, rsnie_len,
+					pMbss->PmfCfg.MFPC, pMbss->PmfCfg.MFPR,
+#ifdef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
+					end_field,
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+					apidx,
+#endif
+					pEntry) != PMF_STATUS_SUCCESS) {
+		DBGPRINT(RT_DEBUG_ERROR, ("[PMF]%s : Invalid PMF Capability !!!\n", __func__));
+		StatusCode = MLME_ROBUST_MGMT_POLICY_VIOLATION;
+	}
+#endif /* DOT11W_PMF_SUPPORT */
+
+
+#endif/* CONFIG_SECURITY_IMPROVEMENT_SUPPORT */
 	if (StatusCode != MLME_SUCCESS)
 	{
 		/* send wireless event - for RSN IE sanity check fail */
@@ -896,7 +1260,7 @@ VOID GREKEYPeriodicExec(
 }
 
 
-#ifdef DOT1X_SUPPORT
+#if defined(DOT1X_SUPPORT) || defined(CONFIG_OWE_SUPPORT) || defined(DOT11_SAE_SUPPORT)
 /*
     ========================================================================
 
@@ -997,13 +1361,56 @@ VOID WpaSend(RTMP_ADAPTER *pAdapter, UCHAR *pPacket, ULONG Len)
     }
 }    
 
+#if defined(CONFIG_OWE_SUPPORT) || defined(DOT11_SAE_SUPPORT)
+VOID store_pmkid_cache_in_entry(
+	IN RTMP_ADAPTER * pAd,
+	IN MAC_TABLE_ENTRY * pEntry,
+	IN INT32 cache_idx)
+{
+	if (!pEntry) {
+		MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+			("%s(): pEntry is null\n", __func__));
+		return;
+	}
 
+	MTWF_LOG(DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_LOUD, ("EntryType = %d\n", pEntry->EntryType));
+
+	if (cache_idx == -1) {
+		pEntry->pmkid = NULL;
+		pEntry->pmk_cache = NULL;
+	} else {
+		if (IS_ENTRY_CLIENT(pEntry)) {
+#ifdef CONFIG_AP_SUPPORT
+			MULTISSID_STRUCT *pBMbss;
+			pBMbss = &pAd->ApCfg.MBSSID[pEntry->func_tb_idx];
+			pEntry->pmkid = &pBMbss->PMKIDCache.BSSIDInfo[cache_idx].PMKID[0];
+			pEntry->pmk_cache = pBMbss->PMKIDCache.BSSIDInfo[cache_idx].PMK;
+#endif
+		}
+	}
+
+}
+
+
+UCHAR is_pmkid_cache_in_entry(
+	IN MAC_TABLE_ENTRY * pEntry)
+{
+	if (pEntry && pEntry->pmkid && pEntry->pmk_cache)
+		return TRUE;
+	else
+		return FALSE;
+}
+#endif
 VOID RTMPAddPMKIDCache(
 	IN  PRTMP_ADAPTER   		pAd,
 	IN	INT						apidx,
 	IN	PUCHAR				pAddr,
 	IN	UCHAR					*PMKID,
-	IN	UCHAR					*PMK)
+	IN	UCHAR					*PMK
+#ifdef CONFIG_OWE_SUPPORT
+	, IN UINT8  pmk_len
+#endif
+	)
 {
 	INT	i, CacheIdx;
 
@@ -1012,7 +1419,13 @@ VOID RTMPAddPMKIDCache(
 	{
 		NdisGetSystemUpTime(&(pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[CacheIdx].RefreshTime));
 		NdisMoveMemory(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[CacheIdx].PMKID, PMKID, LEN_PMKID);
-		NdisMoveMemory(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[CacheIdx].PMK, PMK, PMK_LEN);
+		NdisMoveMemory(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[CacheIdx].PMK, PMK,
+#ifndef CONFIG_OWE_SUPPORT
+				LEN_PMK
+#else
+				pmk_len
+#endif
+				);
 		DBGPRINT(RT_DEBUG_TRACE, 
 					("RTMPAddPMKIDCache update %02x:%02x:%02x:%02x:%02x:%02x cache(%d) from IF(ra%d)\n", 
 					PRINT_MAC(pAddr), CacheIdx, apidx));
@@ -1029,7 +1442,13 @@ VOID RTMPAddPMKIDCache(
 			NdisGetSystemUpTime(&(pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[i].RefreshTime));
 			COPY_MAC_ADDR(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[i].MAC, pAddr);
 			NdisMoveMemory(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[i].PMKID, PMKID, LEN_PMKID);
-			NdisMoveMemory(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[i].PMK, PMK, PMK_LEN);
+			NdisMoveMemory(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[i].PMK, PMK,
+#ifndef CONFIG_OWE_SUPPORT
+					LEN_PMK
+#else
+					pmk_len
+#endif
+					);
 			DBGPRINT(RT_DEBUG_TRACE, ("RTMPAddPMKIDCache add %02x:%02x:%02x:%02x:%02x:%02x cache(%d) from IF(ra%d)\n", 
             					PRINT_MAC(pAddr), i, apidx));
 			break;
@@ -1056,7 +1475,13 @@ VOID RTMPAddPMKIDCache(
 		NdisGetSystemUpTime(&(pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[idx].RefreshTime));
 		COPY_MAC_ADDR(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[idx].MAC, pAddr);
 		NdisMoveMemory(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[idx].PMKID, PMKID, LEN_PMKID);
-		NdisMoveMemory(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[idx].PMK, PMK, PMK_LEN);
+		NdisMoveMemory(&pAd->ApCfg.MBSSID[apidx].PMKIDCache.BSSIDInfo[idx].PMK, PMK,
+#ifndef CONFIG_OWE_SUPPORT
+				LEN_PMK
+#else
+				pmk_len
+#endif
+				);
 		DBGPRINT(RT_DEBUG_TRACE, ("RTMPAddPMKIDCache add %02x:%02x:%02x:%02x:%02x:%02x cache(%ld) from IF(ra%d)\n", 
            						PRINT_MAC(pAddr), idx, apidx));
 	}

@@ -163,6 +163,15 @@ typedef struct _UAPSD_INFO {
 #include "mwds.h"
 #endif /* MWDS */
 
+#ifdef DOT11_SAE_SUPPORT
+#include "sae_cmm.h"
+#include "crypt_biginteger.h"
+#endif /* DOT11_SAE_SUPPORT */
+
+#ifdef CONFIG_OWE_SUPPORT
+#include "owe_cmm.h"
+#endif /* DOT11_OWE_SUPPORT */
+
 // TODO: shiang-6590, remove it after ATE fully re-organized! copy from rtmp_bbp.h
 #ifndef MAX_BBP_ID
 #ifdef RTMP_RBUS_SUPPORT
@@ -1669,6 +1678,12 @@ struct wifi_dev{
 
 
 #ifdef CONFIG_AP_SUPPORT
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+#ifndef LEN_PSK
+#define LEN_PSK 64
+#endif
+#endif
+
 typedef struct _MULTISSID_STRUCT {
 	struct wifi_dev wdev;
 	
@@ -1707,6 +1722,9 @@ typedef struct _MULTISSID_STRUCT {
 	/* WPA */
 	UCHAR WPAKeyString[65];
 	UCHAR GMK[32];
+#if  defined(WH_EZ_SETUP) || defined(DOT11_SAE_SUPPORT)
+    UCHAR PSK[LEN_PSK + 1]; /* Add "\0" length */	
+#endif
 	UCHAR PMK[32];
 	UCHAR GTK[32];
 	UCHAR GNonce[32];
@@ -3014,12 +3032,23 @@ typedef struct _MAC_TABLE_ENTRY {
 
 	/* record which entry revoke MIC Failure , if it leaves the BSS itself, AP won't update aMICFailTime MIB */
 	UCHAR CMTimerRunning;
+#if defined(CONFIG_OWE_SUPPORT) || defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	UCHAR RSNE_Len[2];        /* used for assoc request/response RSNIE len */
+	UCHAR RSNE_Content[2][MAX_LEN_OF_RSNIE];   /* used for assoc request/response RSNIE */
+#endif
 	UCHAR RSNIE_Len;
 	UCHAR RSN_IE[MAX_LEN_OF_RSNIE];
 	UCHAR ANonce[LEN_KEY_DESC_NONCE];
 	UCHAR SNonce[LEN_KEY_DESC_NONCE];
 	UCHAR R_Counter[LEN_KEY_DESC_REPLAY];
 	UCHAR PTK[64];
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+	UCHAR PMK[LEN_PMK];
+	UINT8 key_deri_alg;
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	OWE_INFO owe;
+#endif
 	UCHAR ReTryCounter;
 	RALINK_TIMER_STRUCT RetryTimer;
 	NDIS_802_11_AUTHENTICATION_MODE AuthMode;	/* This should match to whatever microsoft defined */
@@ -3035,6 +3064,14 @@ typedef struct _MAC_TABLE_ENTRY {
 	NDIS_802_11_PRIVACY_FILTER PrivacyFilter;	/* PrivacyFilter enum for 802.1X */
 	CIPHER_KEY PairwiseKey;
 	INT PMKID_CacheIdx;
+#if defined(CONFIG_OWE_SUPPORT) || defined(DOT11_SAE_SUPPORT)
+	UCHAR *pmk_cache;
+	UCHAR *pmkid;
+#endif
+#ifdef APCLI_OWE_SUPPORT
+	BOOLEAN need_process_ecdh_ie;
+	EXT_ECDH_PARAMETER_IE ecdh_ie;
+#endif
 	UCHAR PMKID[LEN_PMKID];
 	UCHAR NegotiatedAKM[LEN_OUI_SUITE];	/* It indicate the negotiated AKM suite */
 
@@ -3489,10 +3526,147 @@ typedef enum _MAC_ENT_STATUS_{
 	MAC_TB_ANY_WAPI = 0x1000,
 }MAC_ENT_STATUS;
 
+typedef struct _STA_TR_ENTRY{
+	UINT32 EntryType;
+	struct wifi_dev *wdev;
+
+	UCHAR wcid;
+	/*
+		func_tb_idx used to indicate following index:
+			in ApCfg.ApCliTab
+			in pAd->MeshTab
+			in WdsTab.MacTab
+	*/
+	// TODO:shiang-usw, need to integrate this parameter to wdev_idx or something else!!
+	UCHAR func_tb_idx;
+	UCHAR Addr[MAC_ADDR_LEN];
+
+	/*
+		Tx Info
+	*/
+	USHORT NonQosDataSeq;
+	USHORT TxSeq[NUM_OF_TID];
+
+	QUEUE_HEADER tx_queue[WMM_QUE_NUM];
+	QUEUE_HEADER ps_queue;
+	UINT	enqCount;
+	UINT	TokenCount[WMM_QUE_NUM];
+
+#ifdef DATA_QUEUE_RESERVE
+	UINT high_pkt_cnt; //high priority pkt cnt
+	UINT high_pkt_drop_cnt; //high priority pkt drop cnt!
+#endif /* DATA_QUEUE_RESERVE */
+	
+#ifdef MT_PS
+	BOOLEAN bEospNullSnd;
+	UCHAR EospNullUp;
+#endif /* MT_PS */
+	INT		ps_qbitmap;
+	UCHAR		ps_state;
+	ULONG		ps_start_time;
+	UCHAR		retrieve_start_state;
+	UCHAR		token_enq_all_fail;
+
+	BOOLEAN tx_pend_for_agg[WMM_QUE_NUM];
+	NDIS_SPIN_LOCK txq_lock[WMM_QUE_NUM];
+	NDIS_SPIN_LOCK ps_queue_lock;
+	UINT deq_cnt;
+	UINT deq_bytes;
+	ULONG PsQIdleCount;
+
+	BOOLEAN enq_cap;
+	BOOLEAN deq_cap;
+	UCHAR PsTokenFlag;
+
+	/*
+		STA status
+	*/
+
+	UCHAR bssid[MAC_ADDR_LEN];
+	BOOLEAN bIAmBadAtheros;	/* Flag if this is Atheros chip that has IOT problem.  We need to turn on RTS/CTS protection. */
+	BOOLEAN isCached;
+	UCHAR PortSecured;
+	UCHAR PsMode;
+	UCHAR FlgPsModeIsWakeForAWhile; /* wake up for a while until a condition */
+	BOOLEAN LockEntryTx;	/* TRUE = block to WDS Entry traffic, FALSE = not. */
+
+
+	UCHAR CurrTxRate;
+
+#ifdef VENDOR_FEATURE1_SUPPORT
+	/* total 128B, use UINT32 to avoid alignment problem */
+	UINT32 HeaderBuf[32];	/* (total 128B) TempBuffer for TX_INFO + TX_WI + 802.11 Header + padding + AMSDU SubHeader + LLC/SNAP */
+	UCHAR HdrPadLen;	/* recording Header Padding Length; */
+	UCHAR MpduHeaderLen;
+	UCHAR wifi_hdr_len;
+	UINT16 Protocol;
+#endif /* VENDOR_FEATURE1_SUPPORT */
+
+#ifdef DOT11_N_SUPPORT
+	UINT32 CachedBuf[16];	/* UINT (4 bytes) for alignment */
+
+	USHORT RXBAbitmap;	/* fill to on-chip  RXWI_BA_BITMASK in 8.1.3RX attribute entry format */
+	USHORT TXBAbitmap;	/* This bitmap as originator, only keep in software used to mark AMPDU bit in TXWI */
+	USHORT TXAutoBAbitmap;
+	USHORT BADeclineBitmap;
+	USHORT BARecWcidArray[NUM_OF_TID];	/* The mapping wcid of recipient session. if RXBAbitmap bit is masked */
+	USHORT BAOriWcidArray[NUM_OF_TID];	/* The mapping wcid of originator session. if TXBAbitmap bit is masked */
+	USHORT BAOriSequence[NUM_OF_TID];	/* The mapping wcid of originator session. if TXBAbitmap bit is masked */
+
+	UCHAR MpduDensity;
+	UCHAR MaxRAmpduFactor;
+	UCHAR AMsduSize;
+	UCHAR MmpsMode;		/* MIMO power save mode. */
+#endif /* DOT11_N_SUPPORT */
+
+#ifdef CONFIG_AP_SUPPORT
+#ifdef MAC_REPEATER_SUPPORT
+	BOOLEAN bReptCli;
+	BOOLEAN bReptEthCli;
+	UCHAR MatchReptCliIdx;
+	UCHAR ReptCliAddr[MAC_ADDR_LEN];
+	ULONG ReptCliIdleCount;
+#endif /* MAC_REPEATER_SUPPORT */
+#endif /* CONFIG_AP_SUPPORT */
+
+
+
+#ifdef VHT_TXBF_SUPPORT
+	UINT8 snd_dialog_token;
+#ifdef SOFT_SOUNDING
+	BOOLEAN snd_reqired;
+	HTTRANSMIT_SETTING snd_rate;
+#endif /* SOFT_SOUNDING */
+#endif /* VHT_TXBF_SUPPORT */
+
+
+	/*
+		Statistics related parameters
+	*/
+	UINT32 ContinueTxFailCnt;
+	ULONG TimeStamp_toTxRing;
+	ULONG NoDataIdleCount;
+
+#ifdef CONFIG_AP_SUPPORT
+	LARGE_INTEGER TxPackets;
+	LARGE_INTEGER RxPackets;
+	ULONG TxBytes;
+	ULONG RxBytes;
+#endif /* CONFIG_AP_SUPPORT */
+ /* 
+ 	Used to ignore consecutive PS poll.
+ 	set: when we get a PS poll.
+ 	clear: when a PS data is sent or two period passed.
+ */
+	UINT8 PsDeQWaitCnt;
+	INT cacheSn[NUM_OF_UP];
+}STA_TR_ENTRY;
+
 typedef struct _MAC_TABLE {
 	MAC_TABLE_ENTRY *Hash[HASH_TABLE_SIZE];
 
 	MAC_TABLE_ENTRY Content[MAX_LEN_OF_MAC_TABLE];
+	STA_TR_ENTRY tr_entry[MAX_LEN_OF_TR_TABLE];
 	USHORT Size;
 	QUEUE_HEADER McastPsQueue;
 	ULONG PsQIdleCount;
@@ -3625,6 +3799,21 @@ typedef struct _REPEATER_CLIENT_ENTRY {
 	UCHAR CurrentAddress[MAC_ADDR_LEN];
 	PVOID pAd;
 	struct _REPEATER_CLIENT_ENTRY *pNext;
+	struct wifi_dev *wdev;/*pointer to the linking Apcli interface wdev. */
+
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	BSSID_INFO SavedPMK[PMKID_NO];
+	UINT SavedPMKNum; /* Saved PMKID number */
+#endif
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	NDIS_SPIN_LOCK SavedPMK_lock;
+#endif
+#ifdef APCLI_SAE_SUPPORT
+	UCHAR sae_cfg_group;
+#endif
+#ifdef APCLI_OWE_SUPPORT
+	UCHAR curr_owe_group;
+#endif
 } REPEATER_CLIENT_ENTRY, *PREPEATER_CLIENT_ENTRY;
 
 typedef struct _REPEATER_CLIENT_ENTRY_MAP {
@@ -3726,6 +3915,9 @@ typedef struct _APCLI_STRUCT {
 	USHORT RsnCapability;
 
 	UCHAR PSK[100];		/* reserve PSK key material */
+#ifdef CONFIG_OWE_SUPPORT
+	UINT32 IntegrityGroupCipher;				/*security improvement*/
+#endif
 	UCHAR PSKLen;
 	UCHAR PMK[32];		/* WPA PSK mode PMK */
 	UCHAR PTK[64];                /* WPA PSK mode PTK */
@@ -3748,8 +3940,10 @@ typedef struct _APCLI_STRUCT {
 	UCHAR SNonce[32];	/* SNonce for WPA-PSK */
 	UCHAR GNonce[32];	/* GNonce for WPA-PSK from authenticator */
 
+#if defined(WPA_SUPPLICANT_SUPPORT) || defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
 #ifdef WPA_SUPPLICANT_SUPPORT
 	WPA_SUPPLICANT_INFO wpa_supplicant_info;
+#endif
 
 	BOOLEAN	 bScanReqIsFromWebUI;
 	BSSID_INFO SavedPMK[PMKID_NO];
@@ -3764,6 +3958,22 @@ typedef struct _APCLI_STRUCT {
 	CHAR LastSsid[MAX_LEN_OF_SSID]; /* NOT NULL-terminated */
 	UCHAR LastBssid[MAC_ADDR_LEN];
 #endif /* WPA_SUPPLICANT_SUPPORT */
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+	MAC_TABLE_ENTRY pre_mac_entry;
+	NDIS_SPIN_LOCK SavedPMK_lock;
+#endif
+#ifdef APCLI_SAE_SUPPORT
+	UCHAR sae_cfg_group;
+#endif
+#ifdef APCLI_OWE_SUPPORT
+	UCHAR curr_owe_group;
+	UCHAR owe_trans_ssid_len;
+	CHAR owe_trans_ssid[MAX_LEN_OF_SSID];
+	CHAR owe_trans_bssid[MAC_ADDR_LEN];
+	UCHAR owe_trans_open_ssid_len;
+	CHAR owe_trans_open_ssid[MAX_LEN_OF_SSID];
+	CHAR owe_trans_open_bssid[MAC_ADDR_LEN];
+#endif
 
 
 	/*
@@ -4708,6 +4918,10 @@ enum ed_state
 	The miniport adapter structure
 */
 struct _RTMP_ADAPTER {
+#ifdef DOT11_SAE_SUPPORT
+	SAE_CFG SaeCfg;
+#endif /* DOT11_SAE_SUPPORT */
+	UCHAR MaxTxPwr;/*announced in beacon*/
 	VOID *OS_Cookie;	/* save specific structure relative to OS */
 	PNET_DEV net_dev;
 
@@ -8937,7 +9151,7 @@ VOID AES_128_CMAC(
 	IN	INT		len,
 	OUT	PUCHAR	mac);
 
-#ifdef DOT1X_SUPPORT
+#if defined(DOT1X_SUPPORT) || defined(CONFIG_OWE_SUPPORT) || defined(DOT11_SAE_SUPPORT)
 VOID    WpaSend(
     IN  RTMP_ADAPTER *pAd,
     IN  PUCHAR          pPacket,
@@ -8948,7 +9162,11 @@ VOID RTMPAddPMKIDCache(
 	IN	INT						apidx,
 	IN	PUCHAR				pAddr,
 	IN	UCHAR					*PMKID,
-	IN	UCHAR					*PMK);
+	IN	UCHAR					*PMK
+#ifdef CONFIG_OWE_SUPPORT
+	, IN UINT8 pmk_len
+#endif
+	);
 
 INT RTMPSearchPMKIDCache(
 	IN  RTMP_ADAPTER *pAd,
@@ -8965,6 +9183,18 @@ VOID RTMPMaintainPMKIDCache(
 #else
 #define RTMPMaintainPMKIDCache(_pAd)
 #endif /* DOT1X_SUPPORT */
+
+#if defined(DOT1X_SUPPORT) || defined(CONFIG_OWE_SUPPORT) || defined(DOT11_SAE_SUPPORT)
+
+VOID store_pmkid_cache_in_entry(
+	IN RTMP_ADAPTER * pAd,
+	IN MAC_TABLE_ENTRY * pEntry,
+	IN INT32 cache_idx);
+
+UCHAR is_pmkid_cache_in_entry(
+	IN MAC_TABLE_ENTRY * pEntry);
+
+#endif
 
 #ifdef RESOURCE_PRE_ALLOC
 VOID RTMPResetTxRxRingMemory(

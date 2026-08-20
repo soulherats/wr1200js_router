@@ -1367,33 +1367,39 @@ BOOLEAN PeerBeaconAndProbeRspSanity(
 					ie_list->RalinkIe = 0xf0000000; /* Set to non-zero value (can't set bit0-2) to represent this is Ralink Chip. So at linkup, we will set ralinkchip flag.*/
 			}
 
-			if (NdisEqualMemory(pEid->Octet, MTK_OUI, 3) && (pEid->Len == 7))
-			{
-				if (pEid->Octet[3] != 0)
-					ie_list->MediatekIe= pEid->Octet[3];
-			}
-#ifdef CONFIG_STA_SUPPORT
-#ifdef DOT11_N_SUPPORT
-			/* This HT IE is before IEEE draft set HT IE value.2006-09-28 by Jan.*/
+#ifdef APCLI_OWE_SUPPORT
+			else if (NdisEqualMemory(pEid->Octet, OWE_TRANS_OUI, 4)) {
+				UCHAR pair_ch = 0;
+				UCHAR pair_bssid[MAC_ADDR_LEN] = {0};
+				UCHAR pair_ssid[MAX_LEN_OF_SSID] = {0};
+				UCHAR pair_band = 0;
+				UCHAR pair_ssid_len = 0;
+				UCHAR ch = 0;
+				/* Copy to pVIE which will report to bssid list.*/
+				Ptr = (PUCHAR) pVIE;
+				NdisMoveMemory(Ptr + *LengthVIE, (UCHAR *)pEid, pEid->Len + 2);
+				*LengthVIE += (pEid->Len + 2);
+				extract_pair_owe_bss_info(pEid->Octet + 4,
+							pEid->Len - 4,
+							pair_bssid,
+							pair_ssid,
+							&pair_ssid_len,
+							&pair_band,
+							&pair_ch);
+				if (pair_ch != 0)
+					ch = pair_ch;
+				else
+					ch = ie_list->Channel;
 
-			/* Other vendors had production before IE_HT_CAP value is assigned. To backward support those old-firmware AP,*/
-			/* Check broadcom-defiend pre-802.11nD1.0 OUI for HT related IE, including HT Capatilities IE and HT Information IE*/
-			else if ((ie_list->HtCapabilityLen == 0) && NdisEqualMemory(pEid->Octet, BROADCOM_OUI, 3) && (pEid->Len >= 4) && (pAd->OpMode == OPMODE_STA))
-			{
-				if ((pEid->Octet[3] == OUI_BROADCOM_HT) && (pEid->Len >= 30) && (ie_list->HtCapabilityLen == 0))
-				{
-					NdisMoveMemory(&ie_list->HtCapability, &pEid->Octet[4], sizeof(HT_CAPABILITY_IE));
-					ie_list->PreNHtCapabilityLen = SIZE_HT_CAP_IE;
+				if (ChannelSanity(pAd, ch) == FALSE) {
+					if (pPeerWscIe)
+						os_free_mem(NULL, pPeerWscIe);
+					return FALSE;
 				}
 
-				if ((pEid->Octet[3] == OUI_PREN_ADD_HT) && (pEid->Len >= 26))
-				{
-					NdisMoveMemory(&ie_list->AddHtInfo, &pEid->Octet[4], sizeof(ADD_HT_INFO_IE));
-					ie_list->AddHtInfoLen = SIZE_ADD_HT_INFO_IE;
-				}
 			}
-#endif /* DOT11_N_SUPPORT */
-#endif /* CONFIG_STA_SUPPORT */
+#endif /*APCLI_OWE_SUPPORT*/
+
 			else if (NdisEqualMemory(pEid->Octet, WPA_OUI, 4))
 			{
 				/* Copy to pVIE which will report to bssid list.*/

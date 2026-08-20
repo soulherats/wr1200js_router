@@ -335,6 +335,18 @@ VOID APStartUp(RTMP_ADAPTER *pAd)
                         DBGPRINT(RT_DEBUG_ERROR, ("[PMF]%s:: Security is not WPA2/WPA2PSK AES\n", __FUNCTION__));
 		}
 
+                #ifdef DOT11_SAE_SUPPORT
+                	if (wdev->AuthMode == Ndis802_11AuthModeWPA3PSK || wdev->AuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK) {
+                		pMbss->PmfCfg.MFPC = TRUE;
+                		pMbss->PmfCfg.MFPR = (wdev->AuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK) ? FALSE : TRUE;
+                	}
+                #endif /* DOT11_SAE_SUPPORT */
+                #ifdef CONFIG_OWE_SUPPORT
+                	if (wdev->AuthMode == Ndis802_11AuthModeOWE) {
+                		pMbss->PmfCfg.MFPC = TRUE;
+                		pMbss->PmfCfg.MFPR = TRUE;
+                	}
+                #endif /* CONFIG_OWE_SUPPORT */
                 DBGPRINT(RT_DEBUG_ERROR, ("[PMF]%s:: apidx=%d, MFPC=%d, MFPR=%d, SHA256=%d\n",
 							__FUNCTION__, idx, pMbss->PmfCfg.MFPC,
 							pMbss->PmfCfg.MFPR, pMbss->PmfCfg.PMFSHA256));

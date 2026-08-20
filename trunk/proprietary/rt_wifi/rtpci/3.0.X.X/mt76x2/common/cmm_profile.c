@@ -728,20 +728,33 @@ static void rtmp_read_key_parms_from_file(IN  PRTMP_ADAPTER pAd, PSTRING tmpbuf,
 #ifdef APCLI_SUPPORT
 static void rtmp_read_ap_client_from_file(
 	IN PRTMP_ADAPTER pAd,
-	IN PSTRING tmpbuf,
-	IN PSTRING buffer)
+	IN RTMP_STRING *tmpbuf,
+	IN RTMP_STRING *buffer)
 {
-	PSTRING		macptr = NULL;
+	RTMP_STRING *macptr = NULL;
 	INT			i=0, j=0, idx;
 	UCHAR		macAddress[MAC_ADDR_LEN];
 	PAPCLI_STRUCT   pApCliEntry = NULL;
 	ULONG		KeyIdx;
-	STRING		tok_str[16];
+	RTMP_STRING tok_str[16];
 	ULONG		KeyType[MAX_APCLI_NUM];
 	ULONG		KeyLen;
 	struct wifi_dev *wdev;
+#ifdef APCLI_SAE_SUPPORT
+	INT boundary = 65;
+#endif
 
 	NdisZeroMemory(KeyType, sizeof(KeyType));
+
+#ifdef APCLI_DOT11W_PMF_SUPPORT
+#ifdef DOT11W_PMF_SUPPORT
+	for (i = 0; i < MAX_APCLI_NUM; i++) {
+		pAd->ApCfg.ApCliTab[i].PmfCfg.Desired_MFPC = FALSE;
+		pAd->ApCfg.ApCliTab[i].PmfCfg.Desired_MFPR = FALSE;
+		pAd->ApCfg.ApCliTab[i].PmfCfg.Desired_PMFSHA256 = FALSE;
+	}
+#endif /* DOT11W_PMF_SUPPORT */
+#endif /* APCLI_DOT11W_PMF_SUPPORT */
 
 	/*ApCliEnable*/
 	if(RTMPGetKeyParameter("ApCliEnable", tmpbuf, 128, buffer, TRUE))
@@ -877,25 +890,28 @@ static void rtmp_read_ap_client_from_file(
 		{
 			pApCliEntry = &pAd->ApCfg.ApCliTab[i];
 			wdev = &pApCliEntry->wdev;
-            wdev->bWpaAutoMode = FALSE;
 
-			if ((strncmp(macptr, "WEPAUTO", 7) == 0) || (strncmp(macptr, "wepauto", 7) == 0))
+			if (rtstrcasecmp(macptr, "WEPAUTO") == TRUE)
 				wdev->AuthMode = Ndis802_11AuthModeAutoSwitch;
-			else if ((strncmp(macptr, "SHARED", 6) == 0) || (strncmp(macptr, "shared", 6) == 0))
+			else if (rtstrcasecmp(macptr, "SHARED") == TRUE)
 				wdev->AuthMode = Ndis802_11AuthModeShared;
-			else if ((strncmp(macptr, "WPAPSKWPA2PSK", 13) == 0) || (strncmp(macptr, "wpapskwpa2psk", 13) == 0))
-            {
-                wdev->AuthMode = Ndis802_11AuthModeWPA1PSKWPA2PSK;
-                wdev->bWpaAutoMode = TRUE;
-            }	
-			else if ((strncmp(macptr, "WPAPSK", 6) == 0) || (strncmp(macptr, "wpapsk", 6) == 0))
+			else if (rtstrcasecmp(macptr, "WPAPSK") == TRUE)
 				wdev->AuthMode = Ndis802_11AuthModeWPAPSK;
-			else if ((strncmp(macptr, "WPA2PSK", 7) == 0) || (strncmp(macptr, "wpa2psk", 7) == 0))
+			else if (rtstrcasecmp(macptr, "WPA2PSK") == TRUE)
 				wdev->AuthMode = Ndis802_11AuthModeWPA2PSK;
+#ifdef APCLI_SAE_SUPPORT
+			else if (rtstrcasecmp(macptr, "WPA3PSK") == TRUE)
+				wdev->AuthMode = Ndis802_11AuthModeWPA3PSK;
+			else if (rtstrcasecmp(macptr, "WPA2PSKWPA3PSK") == TRUE)
+				wdev->AuthMode = Ndis802_11AuthModeWPA3PSK;
+			/* WPA3PSK has transition function in station mode */
+#endif /* APCLI_SAE_SUPPORT */
+#ifdef APCLI_OWE_SUPPORT
+			else if (rtstrcasecmp(macptr, "OWE") == TRUE)
+				wdev->AuthMode = Ndis802_11AuthModeOWE;
+#endif
 			else
 				wdev->AuthMode = Ndis802_11AuthModeOpen;
-
-			/*pApCliEntry->PortSecured = WPA_802_1X_PORT_NOT_SECURED;*/
 
 			DBGPRINT(RT_DEBUG_TRACE, ("I/F(apcli%d) ApCli_AuthMode=%d \n", i, wdev->AuthMode));
 			RTMPMakeRSNIE(pAd, wdev->AuthMode, wdev->WepStatus, (i + MIN_NET_DEVICE_FOR_APCLI));
@@ -912,30 +928,27 @@ static void rtmp_read_ap_client_from_file(
 			wdev = &pApCliEntry->wdev;
 
 			wdev->WepStatus = Ndis802_11WEPDisabled;
-            wdev->bEncryptAutoMode = FALSE;
-			if ((strncmp(macptr, "WEP", 3) == 0) || (strncmp(macptr, "wep", 3) == 0))
+			if (rtstrcasecmp(macptr, "WEP") == TRUE)
             {
 				if (wdev->AuthMode < Ndis802_11AuthModeWPA)
 					wdev->WepStatus = Ndis802_11WEPEnabled;				  
 			}
-			else if ((strncmp(macptr, "TKIP", 4) == 0) || (strncmp(macptr, "tkip", 4) == 0))
+			else if (rtstrcasecmp(macptr, "TKIP") == TRUE)
 			{
 				if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
-					wdev->WepStatus = Ndis802_11Encryption2Enabled;                       
+					wdev->WepStatus = Ndis802_11TKIPEnable;                       
             }
-			else if ((strncmp(macptr, "AES", 3) == 0) || (strncmp(macptr, "aes", 3) == 0))
+			else if (rtstrcasecmp(macptr, "AES") == TRUE)
 			{
 				if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
-					wdev->WepStatus = Ndis802_11Encryption3Enabled;                            
+					wdev->WepStatus = Ndis802_11AESEnable;                            
 			}    
-            else if ((strncmp(macptr, "TKIPAES", 7) == 0) || (strncmp(macptr, "tkipaes", 7) == 0))
-			{
-				if (wdev->AuthMode >= Ndis802_11AuthModeWPA)
-                {            
-					wdev->WepStatus = Ndis802_11Encryption4Enabled;
-                    wdev->bEncryptAutoMode = TRUE;
-                }
-			}    
+#ifdef APCLI_OWE_SUPPORT
+			else if (rtstrcasecmp(macptr, "CCMP128") == TRUE)
+				wdev->WepStatus = Ndis802_11CCMP128Enable;
+			else if (rtstrcasecmp(macptr, "CCMP256") == TRUE)
+				wdev->WepStatus = Ndis802_11CCMP256Enable;
+#endif
 			else
 			{
 				wdev->WepStatus      = Ndis802_11WEPDisabled;                 
@@ -954,39 +967,58 @@ static void rtmp_read_ap_client_from_file(
 	}
 	
 	/*ApCliWPAPSK*/
-	for (i = 0; i < MAX_APCLI_NUM; i++)
+	if (RTMPGetKeyParameter("ApCliWPAPSK", tmpbuf, 255, buffer, FALSE))
 	{
-		pApCliEntry = &pAd->ApCfg.ApCliTab[i];
-
-		if (i == 0)
-			snprintf(tok_str, sizeof(tok_str), "ApCliWPAPSK");
-		else
-			snprintf(tok_str, sizeof(tok_str), "ApCliWPAPSK%d", i);
-
-		if (RTMPGetKeyParameter(tok_str, tmpbuf, 65, buffer, FALSE))
+		for (i = 0, macptr = rstrtok(tmpbuf,";"); (macptr && i < MAX_APCLI_NUM); macptr = rstrtok(NULL,";"), i++)
 		{
-			macptr = tmpbuf;
+			int retval = TRUE;
+
+			pApCliEntry = &pAd->ApCfg.ApCliTab[i];
+
 			if((strlen(macptr) < 8) || (strlen(macptr) > 64))
 			{
 				DBGPRINT(RT_DEBUG_ERROR, ("APCli_WPAPSK_KEY, key string required 8 ~ 64 characters!!!\n"));
+				continue; 
+			}
+#ifdef APCLI_SAE_SUPPORT
+
+			if (pApCliEntry->wdev.AuthMode == Ndis802_11AuthModeWPA3PSK)
+				boundary = LEN_MAX_WPA3PSK_PSD + 1;
+			else
+				boundary = LEN_MAX_WPA2PSK_PSD + 1;
+
+			if (strlen(macptr) >= boundary) {
+				DBGPRINT(RT_DEBUG_ERROR,
+					("APCli_WPAPSK_KEY, key string required <64 characters for SAE!!!\n"));
 				continue;
 			}
 
+#endif
+
 			NdisMoveMemory(pApCliEntry->PSK, macptr, strlen(macptr));
 			pApCliEntry->PSKLen = strlen(macptr);
-
-#ifdef WSC_AP_SUPPORT
-			pApCliEntry->WscControl.WpaPskLen = pApCliEntry->PSKLen;
-			NdisZeroMemory(pApCliEntry->WscControl.WpaPsk, sizeof(pApCliEntry->WscControl.WpaPsk));
-			NdisMoveMemory(pApCliEntry->WscControl.WpaPsk, pApCliEntry->PSK, pApCliEntry->PSKLen);
-#endif /* WSC_AP_SUPPORT */
-
 			DBGPRINT(RT_DEBUG_TRACE, ("I/F(apcli%d) APCli_WPAPSK_KEY=%s, Len=%d\n", i, pApCliEntry->PSK, pApCliEntry->PSKLen));
 
-			RT_CfgSetWPAPSKKey(pAd, macptr, strlen(macptr), (PUCHAR)pApCliEntry->CfgSsid, (INT)pApCliEntry->CfgSsidLen, pApCliEntry->PMK);
+			if ((pApCliEntry->wdev.AuthMode != Ndis802_11AuthModeWPAPSK) &&
+				(pApCliEntry->wdev.AuthMode != Ndis802_11AuthModeWPA2PSK))
+			{
+				retval = FALSE;
+			}
 
+			{
+				retval = RT_CfgSetWPAPSKKey(pAd, macptr, strlen(macptr), (PUCHAR)pApCliEntry->CfgSsid, (INT)pApCliEntry->CfgSsidLen, pApCliEntry->PMK);
+			}
+			if (retval == TRUE)
+			{
+				/* Start STA supplicant WPA state machine*/
+				DBGPRINT(RT_DEBUG_TRACE, ("Start AP-client WPAPSK state machine \n"));
+				/*pApCliEntry->WpaState = SS_START;				*/
+			}
+
+			/*RTMPMakeRSNIE(pAd, pApCliEntry->AuthMode, pApCliEntry->WepStatus, (i + MIN_NET_DEVICE_FOR_APCLI));			*/
 #ifdef DBG
 			DBGPRINT(RT_DEBUG_TRACE, ("I/F(apcli%d) PMK Material => \n", i));
+			
 			for (j = 0; j < 32; j++)
 			{
 				DBGPRINT(RT_DEBUG_OFF, ("%02x:", pApCliEntry->PMK[j]));
@@ -1663,21 +1695,40 @@ static void rtmp_read_radius_parms_from_file(IN  PRTMP_ADAPTER pAd, PSTRING tmpb
 }
 #endif /* DOT1X_SUPPORT */
 
-static int rtmp_parse_wpapsk_buffer_from_file(IN  PRTMP_ADAPTER pAd,IN  PSTRING buffer,IN  INT BSSIdx)
+static int rtmp_parse_wpapsk_buffer_from_file(RTMP_ADAPTER *pAd, RTMP_STRING *buffer, INT BSSIdx)
 {
-	PSTRING		tmpbuf = buffer;
+	RTMP_STRING *tmpbuf = buffer;
 	INT			i = BSSIdx;
 	/*UCHAR		keyMaterial[40];*/
 	ULONG		len = strlen(tmpbuf);
 	int         ret = 0;
+#if defined(DOT11_SAE_SUPPORT)
+	INT         boundary = 65;
+#endif
 
 	DBGPRINT(RT_DEBUG_TRACE, ("I/F(ra%d) WPAPSK_KEY=%s\n", i, tmpbuf));
+
+#if  defined(DOT11_SAE_SUPPORT)
+
+	if (pAd->ApCfg.MBSSID[i].wdev.AuthMode == Ndis802_11AuthModeWPA3PSK
+		|| pAd->ApCfg.MBSSID[i].wdev.AuthMode == Ndis802_11AuthModeWPA2PSKWPA3PSK)
+		boundary = LEN_MAX_WPA3PSK_PSD + 1;
+	else
+		boundary = LEN_MAX_WPA2PSK_PSD + 1;
+
+	if (strlen(tmpbuf) < boundary) {
+		NdisMoveMemory(pAd->ApCfg.MBSSID[i].PSK, tmpbuf, strlen(tmpbuf));
+		pAd->ApCfg.MBSSID[i].PSK[strlen(tmpbuf)] = '\0';
+	} else {
+		pAd->ApCfg.MBSSID[i].PSK[0] = '\0';
+		DBGPRINT(RT_DEBUG_ERROR, ("WPAPSK%dStr is Invalid key length! %d\n", i+1, strlen(tmpbuf)));
+		return FALSE;
+	}
+#endif
 
 	ret = RT_CfgSetWPAPSKKey(pAd, tmpbuf, len, (PUCHAR)pAd->ApCfg.MBSSID[i].Ssid, pAd->ApCfg.MBSSID[i].SsidLen, pAd->ApCfg.MBSSID[i].PMK);
 	if (ret == FALSE)
 		return FALSE;
-
-	/* Keep this key string */
 	strcpy(pAd->ApCfg.MBSSID[i].WPAKeyString, tmpbuf);
 
 #ifdef WSC_AP_SUPPORT
@@ -3852,20 +3903,26 @@ NDIS_STATUS	RTMPSetProfileParameters(
 						break;
 
 					wdev = &pAd->ApCfg.MBSSID[apidx].wdev;
-					if ((strncmp(macptr, "NONE", 4) == 0) || (strncmp(macptr, "none", 4) == 0))
+					if (rtstrcasecmp(macptr, "NONE") == TRUE)
 		            	wdev->WepStatus = Ndis802_11WEPDisabled;
-		        	else if ((strncmp(macptr, "WEP", 3) == 0) || (strncmp(macptr, "wep", 3) == 0))
+		        	else if (rtstrcasecmp(macptr, "WEP") == TRUE)
 		            	wdev->WepStatus = Ndis802_11WEPEnabled;
-		        	else if ((strncmp(macptr, "TKIPAES", 7) == 0) || (strncmp(macptr, "tkipaes", 7) == 0))
+		        	else if (rtstrcasecmp(macptr, "TKIPAES") == TRUE)
 		            	wdev->WepStatus = Ndis802_11TKIPAESMix;
-		        	else if ((strncmp(macptr, "TKIP", 4) == 0) || (strncmp(macptr, "tkip", 4) == 0))
+		        	else if (rtstrcasecmp(macptr, "TKIP") == TRUE)
 		            	wdev->WepStatus = Ndis802_11TKIPEnable;
-		        	else if ((strncmp(macptr, "AES", 3) == 0) || (strncmp(macptr, "aes", 3) == 0))
+		        	else if (rtstrcasecmp(macptr, "AES") == TRUE)
 		            	wdev->WepStatus = Ndis802_11AESEnable;
 #ifdef WAPI_SUPPORT
-					else if ((strncmp(macptr, "SMS4", 4) == 0) || (strncmp(macptr, "sms4", 4) == 0))
+					else if (rtstrcasecmp(macptr, "SMS4") == TRUE)
 						wdev->WepStatus = Ndis802_11EncryptionSMS4Enabled;									
 #endif /* WAPI_SUPPORT */
+#ifdef CONFIG_OWE_SUPPORT
+				else if (rtstrcasecmp(macptr, "CCMP128") == TRUE)
+					wdev->WepStatus = Ndis802_11CCMP128Enable;
+				else if (rtstrcasecmp(macptr, "CCMP256") == TRUE)
+					wdev->WepStatus = Ndis802_11CCMP256Enable;
+#endif
 		        	else
 		            	wdev->WepStatus = Ndis802_11WEPDisabled;
 

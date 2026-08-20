@@ -40,6 +40,14 @@ UCHAR PMF_MMIE_BUFFER[18]= {0x4C, 0x10,
 #define SAQ_RETRY	1
 #define SAQ_SENDING	2
 
+#ifdef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
+UCHAR OUI_PMF_BIP_CMAC_128_CIPHER[4] = {0x00, 0x0F, 0xAC, 0x06};
+UCHAR OUI_PMF_BIP_CMAC_256_CIPHER[4] = {0x00, 0x0F, 0xAC, 0x0d};
+UCHAR OUI_PMF_BIP_GMAC_128_CIPHER[4] = {0x00, 0x0F, 0xAC, 0x0b};
+UCHAR OUI_PMF_BIP_GMAC_256_CIPHER[4] = {0x00, 0x0F, 0xAC, 0x0c};
+#endif
+
+
 
 VOID PMF_PeerAction(
 	IN PRTMP_ADAPTER pAd, 
@@ -687,7 +695,13 @@ NTSTATUS PMF_RsnCapableValidation(
         IN UINT rsnie_len,
         IN BOOLEAN self_MFPC,
 	IN BOOLEAN self_MFPR,
-        IN PMAC_TABLE_ENTRY pEntry)
+#ifdef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
+	IN UCHAR end_field,
+#endif
+#ifdef CONFIG_OWE_SUPPORT
+	IN INT apidx,
+#endif
+	IN PMAC_TABLE_ENTRY pEntry)
 {
 	UINT8 count;
 	PUINT8 pBuf = NULL;
@@ -734,19 +748,44 @@ NTSTATUS PMF_RsnCapableValidation(
 		        DBGPRINT(RT_DEBUG_ERROR, ("[PMF]%s: PMF Connection \n", __FUNCTION__));
 			CLIENT_STATUS_SET_FLAG(pEntry, fCLIENT_STATUS_PMF_CAPABLE);
 		}
-	}
 
+#ifdef CONFIG_OWE_SUPPORT
+	if (pEntry->AuthMode == Ndis802_11AuthModeOWE) {
+		pAd->ApCfg.MBSSID[apidx].PmfCfg.MFPC = TRUE;
+		pAd->ApCfg.MBSSID[apidx].PmfCfg.MFPR = TRUE;
+	}
+#endif
+
+#ifdef DOT11_SAE_SUPPORT
+	if (pEntry->AuthMode == Ndis802_11AuthModeWPA3PSK && (peer_MFPC == FALSE)) {
+		MTWF_LOG(DBG_CAT_SEC, CATSEC_PMF, DBG_LVL_ERROR,
+			("[PMF]%s: SAE connection fail due to not PMF connection(peer MFPR = %d, MFPC = %d)\n",
+			__func__, peer_MFPR, peer_MFPC));
+		return PMF_POLICY_VIOLATION;
+	}
+#endif
+	}
         /* SHA1 or SHA256 */
         if ((self_MFPC == TRUE) 
                 && (pBuf = WPA_ExtractSuiteFromRSNIE(pRsnie, rsnie_len, AKM_SUITE, &count)) != NULL)
         {
                 UCHAR OUI_WPA2_1X_SHA256[4] = {0x00, 0x0F, 0xAC, 0x05};
                 UCHAR OUI_WPA2_PSK_SHA256[4] = {0x00, 0x0F, 0xAC, 0x06};
-            
+#ifdef DOT11_SAE_SUPPORT
+		UCHAR OUI_WPA2_SAE_SHA256[4] = {0x00, 0x0F, 0xAC, 0x08};
+#endif
                 while (count > 0)
                 {
-                        if(RTMPEqualMemory(pBuf,OUI_WPA2_1X_SHA256,4) || RTMPEqualMemory(pBuf,OUI_WPA2_PSK_SHA256,4) )
-                        {
+			if (RTMPEqualMemory(pBuf, OUI_WPA2_1X_SHA256, 4) ||
+				RTMPEqualMemory(pBuf, OUI_WPA2_PSK_SHA256, 4)
+#ifdef DOT11_SAE_SUPPORT
+				|| RTMPEqualMemory(pBuf, OUI_WPA2_SAE_SHA256, 4)
+
+#endif
+				) {
+#ifdef DOT11_SAE_SUPPORT
+				pEntry->key_deri_alg = SEC_KEY_DERI_SHA256;
+#endif
                                 CLIENT_STATUS_SET_FLAG(pEntry, fCLIENT_STATUS_USE_SHA256);
                                 DBGPRINT(RT_DEBUG_ERROR, ("[PMF]%s : SHA256 Support\n", __FUNCTION__));
 			}
@@ -754,6 +793,46 @@ NTSTATUS PMF_RsnCapableValidation(
                         count--;
 		}
 	}
+
+#ifdef CONFIG_SECURITY_IMPROVEMENT_SUPPORT
+	/* Group Management Cipher Suite */
+	if ((self_MFPC == TRUE) && (peer_MFPC == TRUE)) {
+		if (end_field < RSN_FIELD_GROUP_MGMT_CIPHER) {
+			MTWF_LOG(DBG_CAT_SEC, CATSEC_PMF, DBG_LVL_ERROR,
+				("[PMF]%s : Use default Group_mgmt_cipher_suite\n", __func__));
+			return PMF_STATUS_SUCCESS;
+		}
+
+		pBuf = WPA_ExtractSuiteFromRSNIE(pRsnie, rsnie_len, G_MGMT_SUITE, &count);
+
+		if (pBuf == NULL) {
+			MTWF_LOG(DBG_CAT_SEC, CATSEC_PMF, DBG_LVL_ERROR,
+				("[PMF]%s : The peer RSNIE doesn't include Group_mgmt_cipher_suite\n", __func__));
+			return PMF_POLICY_VIOLATION;
+		}
+
+		if (RTMPEqualMemory(pBuf, OUI_PMF_BIP_CMAC_128_CIPHER, LEN_OUI_SUITE)) {
+			return PMF_STATUS_SUCCESS;
+		} else if (RTMPEqualMemory(pBuf, OUI_PMF_BIP_CMAC_256_CIPHER, LEN_OUI_SUITE)) {
+			MTWF_LOG(DBG_CAT_SEC, CATSEC_PMF, DBG_LVL_ERROR,
+				("[PMF]%s : Not support BIP_CMAC_256\n", __func__));
+			return PMF_POLICY_VIOLATION;
+		} else if (RTMPEqualMemory(pBuf, OUI_PMF_BIP_GMAC_128_CIPHER, LEN_OUI_SUITE)) {
+			MTWF_LOG(DBG_CAT_SEC, CATSEC_PMF, DBG_LVL_ERROR,
+				("[PMF]%s : Not support BIP_GMAC_128\n", __func__));
+			return PMF_POLICY_VIOLATION;
+		} else if (RTMPEqualMemory(pBuf, OUI_PMF_BIP_GMAC_256_CIPHER, LEN_OUI_SUITE)) {
+			MTWF_LOG(DBG_CAT_SEC, CATSEC_PMF, DBG_LVL_ERROR,
+				("[PMF]%s : Not support BIP_GMAC_256\n", __func__));
+			return PMF_POLICY_VIOLATION;
+		}
+		MTWF_LOG(DBG_CAT_SEC, CATSEC_PMF, DBG_LVL_ERROR,
+				("[PMF]%s : unknown peer Group_mgmt_cipher_suite\n", __func__));
+		hex_dump("peer Group_mgmt_cipher_suite", pBuf, LEN_OUI_SUITE);
+		return PMF_POLICY_VIOLATION;
+	}
+
+#endif
 	
 	return PMF_STATUS_SUCCESS;
 }
@@ -1304,6 +1383,15 @@ BOOLEAN	PMF_PerformRxFrameAction(
                 case NOT_ROBUST_GROUP_FRAME:   
 			break;
                 case NOT_ROBUST_UNICAST_FRAME:
+#ifdef APCLI_SUPPORT
+			if ((pEntry) && IS_ENTRY_APCLI(pEntry) &&
+			    ((pHeader->FC.SubType == SUBTYPE_DISASSOC) || (pHeader->FC.SubType == SUBTYPE_DEAUTH)) &&
+			    CLIENT_STATUS_TEST_FLAG(pEntry, fCLIENT_STATUS_PMF_CAPABLE))
+			{
+				PMF_MlmeSAQueryReq(pAd, pEntry);
+				return FALSE;
+			}
+#endif /* APCLI_SUPPORT */
                         DBGPRINT(RT_DEBUG_ERROR, ("[PMF]%s: ERROR FRAME\n", __FUNCTION__));
 			return FALSE;
 			case UNICAST_ROBUST_FRAME:

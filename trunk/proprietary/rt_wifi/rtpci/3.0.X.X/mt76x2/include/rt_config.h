@@ -304,5 +304,49 @@
 #include "hotspot.h"
 #endif
 
+#ifdef CONFIG_PUSH_SUPPORT
+#include "event_notifier.h"
+#endif
+#ifdef WH_EZ_SETUP
+//#include "easy_setup/ez_hooks.h"
+#include "easy_setup/mt7603_driver_specific_func.h"
+#include "easy_setup/ez_hooks_proto.h"
+#include "easy_setup/mt7603_chip_ops_api.h"
+//#include "easy_setup/mt7603_chip_ops.h"
+#endif /* WH_EZ_SETUP */
+#ifdef DOT11_SAE_SUPPORT
+#include "sae_cmm.h"
+#include "sae.h"
+#endif /* DOT11_SAE_SUPPORT */
+
+#ifdef CONFIG_OWE_SUPPORT
+#include "owe_cmm.h"
+#endif /* DOT11_OWE_SUPPORT */
+
+#ifdef MBO_SUPPORT
+#include "mbo.h"
+#endif/* MBO_SUPPORT */
+
+
+#ifdef WAPP_SUPPORT
+#include "wnm.h"
+#include "wapp/wapp_cmm_type.h"
+#include "wapp/wapp.h"
+#endif/* WAPP_SUPPORT */
+
+#ifdef A4_CONN
+#include "a4_conn.h"
+#endif
+
+#ifdef DOT11_SAE_SUPPORT
+extern  UCHAR OUI_WPA2_AKM_SAE_SHA256[4];
+extern  UCHAR OUI_WPA2_PSK_SHA256[4];
+extern  UCHAR OUI_WPA2_PSK_AKM[4];
+#endif
+
+#ifdef CONFIG_OWE_SUPPORT
+extern  UCHAR OUI_WPA2_AKM_OWE[4];
+#endif
+
 #endif	/* __RT_CONFIG_H__ */
 

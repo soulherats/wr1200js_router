@@ -37,6 +37,10 @@
 #include "ft_cmm.h"
 #endif /* DOT11R_FT_SUPPORT */
 
+#ifdef CONFIG_OWE_SUPPORT
+#include "owe_cmm.h"
+#endif
+
 /* maximum supported capability information - */
 /* ESS, IBSS, Privacy, Short Preamble, Spectrum mgmt, Short Slot */
 #define SUPPORTED_CAPABILITY_INFO   0x0533
@@ -942,6 +946,7 @@ typedef struct _BSS_ENTRY{
 	CHAR MinSNR;	
 	UCHAR Privacy;			/* Indicate security function ON/OFF. Don't mess up with auth mode. */
 	UCHAR Hidden;
+	BOOLEAN FromBcnReport;
 
 	USHORT DtimPeriod;
 	USHORT CapabilityInfo;
@@ -1038,8 +1043,20 @@ typedef struct _BSS_ENTRY{
     BOOLEAN		bHiddenWPSRegistrar;/* Determine which role for this bss with HiddenWPS */
 #endif /* SMART_MESH_HIDDEN_WPS */
 #endif /* WSC_AP_SUPPORT */
-} BSS_ENTRY;
 
+#ifdef CONFIG_OWE_SUPPORT
+	/* it can find a pairing OWE bss,
+	 * hide this OPEN bss,
+	 * skip to show it in scan result and skip to connect to it.
+	 */
+	BOOLEAN hide_owe_bss;
+	BOOLEAN	bhas_owe_trans_ie;
+
+	UCHAR owe_trans_ie[MAX_VIE_LEN];
+	USHORT owe_trans_ie_len;
+
+#endif /*CONFIG_OWE_SUPPORT*/
+} BSS_ENTRY;
 typedef struct {
     UCHAR           BssNr;
     UCHAR           BssOverlapNr;
@@ -1219,8 +1236,11 @@ typedef struct _MLME_AUX {
 #ifdef MWDS
 	BOOLEAN		bSupportMWDS; 		/* Determine If own MWDS capability */
 #endif /* MWDS */
-} MLME_AUX, *PMLME_AUX;
 
+#ifdef APCLI_OWE_SUPPORT
+	BSS_TABLE           owe_bss_tab;     /* AP list for the same SSID */
+#endif
+} MLME_AUX, *PMLME_AUX;
 typedef struct _MLME_ADDBA_REQ_STRUCT{
 	UCHAR   Wcid;
 	UCHAR   pAddr[MAC_ADDR_LEN];
@@ -1354,7 +1374,8 @@ typedef enum _AuthState {
 
 
 typedef struct _IE_lists {
-	UCHAR Addr2[MAC_ADDR_LEN];
+		UCHAR Addr1[MAC_ADDR_LEN];
+UCHAR Addr2[MAC_ADDR_LEN];
 	UCHAR ApAddr[MAC_ADDR_LEN];
 	USHORT CapabilityInfo;
 	USHORT ListenInterval;
@@ -1388,8 +1409,11 @@ typedef struct _IE_lists {
 	UCHAR operating_mode_len;
 	OPERATING_MODE operating_mode;
 #endif /* DOT11_VHT_AC */
-}IE_LISTS;
 
+#ifdef CONFIG_OWE_SUPPORT
+	EXT_ECDH_PARAMETER_IE ecdh_ie;
+#endif /*CONFIG_OWE_SUPPORT*/
+}IE_LISTS;
 
 typedef struct _bcn_ie_list {
 	UCHAR Addr2[MAC_ADDR_LEN]; 

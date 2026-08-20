@@ -513,6 +513,7 @@ do { \
 #define RTMPEqualMemory(Source1, Source2, Length)	(!memcmp(Source1, Source2, Length))
 
 #define MlmeAllocateMemory(_pAd, _ppVA)		os_alloc_mem(_pAd, _ppVA, MGMT_DMA_BUFFER_SIZE)
+#define os_zero_mem(_ptr, _len)			memset((_ptr), 0, (_len))
 #define MlmeFreeMemory(_pAd, _pVA)			os_free_mem(_pAd, _pVA)
 
 #define COPY_MAC_ADDR(Addr1, Addr2)             memcpy((Addr1), (Addr2), MAC_ADDR_LEN)
@@ -743,6 +744,61 @@ do{                                   \
 #define DBGPRINT_S(Status, Fmt)		do{}while(0)
 #define DBGPRINT_ERR(Fmt)		do{}while(0)
 #endif
+/* Debug Level */
+#define DBG_LVL_OFF		0
+#define DBG_LVL_ERROR	1
+#define DBG_LVL_WARN	2
+#define DBG_LVL_TRACE	3
+#define DBG_LVL_INFO	4
+#define DBG_LVL_LOUD	5
+#define DBG_LVL_NOISY	6
+#define DBG_LVL_MAX		DBG_LVL_NOISY
+
+/* Debug Category */
+#define DBG_CAT_INIT    0x00000001u /* initialization/shutdown */
+#define DBG_CAT_HW      0x00000002u /* MAC/BBP/RF/Chip */
+#define DBG_CAT_FW      0x00000004u /* FW related command, response, CR that FW care about */
+#define DBG_CAT_HIF     0x00000008u /* Host interface: usb/sdio/pcie/rbus */
+#define DBG_CAT_FPGA    0x00000010u /* FPGA Chip verify, DVT */
+#define DBG_CAT_TEST    0x00000020u /* ATE, QA, UT, FPGA?, TDT, SLT, WHQL, and other TEST */
+#define DBG_CAT_RA      0x00000040u /* Rate Adaption/Throughput related */
+#define DBG_CAT_AP      0x00000080u /* AP, MBSS, WDS */
+#define DBG_CAT_CLIENT  0x00000100u /* STA, ApClient, AdHoc, Mesh */
+#define DBG_CAT_TX      0x00000200u /* Tx data path */
+#define DBG_CAT_RX      0x00000400u /* Rx data path */
+#define DBG_CAT_CFG     0x00000800u /* ioctl/oid/profile/cfg80211/Registry */
+#define DBG_CAT_MLME    0x00001000u /* 802.11 fundamental connection flow, auth, assoc, disconnect, etc */
+#define DBG_CAT_PROTO   0x00002000u /* protocol, ex. TDLS */
+#define DBG_CAT_SEC     0x00004000u /* security/key/WPS/WAPI/PMF/11i related*/
+#define DBG_CAT_PS      0x00008000u /* power saving/UAPSD */
+#define DBG_CAT_POWER   0x00010000u /* power Setting, Single Sku, Temperature comp, etc */
+#define DBG_CAT_COEX    0x00020000u /* BT, BT WiFi Coex, LTE, TVWS*/
+#define DBG_CAT_P2P     0x00040000u /* P2P, Miracast */
+#define DBG_CAT_TOKEN	0x00080000u
+#define DBG_CAT_CMW     0x00100000u /* CMW Link Test */
+#define DBG_CAT_RSV1    0x40000000u /* reserved index for code development */
+#define DBG_CAT_RSV2    0x80000000u /* reserved index for code development */
+#define DBG_CAT_ALL     0xFFFFFFFFu
+
+/* Debug SubCategory */
+#define DBG_SUBCAT_ALL	0xFFFFFFFFu
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+#define CATSEC_SAE	    0x00000020u
+#define CATSEC_SUITEB	    0x00000040u
+#define CATSEC_OWE	    0x00000080u
+#define CATSEC_ECC	    0x00000100u
+#endif
+
+#define MTWF_PRINT	printk
+
+#define MTWF_LOG(Category, SubCategory, Level, Fmt)	\
+do{	\
+				if ((Level) <= RTDebugLevel)	\
+					MTWF_PRINT Fmt;	\
+				else {	\
+				}	\
+}while(0)
+
 
 #undef  ASSERT
 #ifdef DBG
@@ -762,6 +818,15 @@ void hex_dump(char *str, unsigned char *pSrcBufVA, unsigned int SrcBufLen);
 #else
 #define hex_dump(x,y,z)
 #endif /* DBG */
+
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+
+void hex_dump_with_lvl(char *str, UCHAR *pSrcBufVA, UINT SrcBufLen, INT dbglvl);
+
+extern int DebugLevel;
+extern ULONG RTDebugLevel;
+
+#endif
 
 
 /*********************************************************************************************************

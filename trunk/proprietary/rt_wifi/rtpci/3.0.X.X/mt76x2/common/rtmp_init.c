@@ -27,6 +27,10 @@
 */
 #include	"rt_config.h"
 
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+#include "ecc.h"
+#endif
+
 #ifdef OS_ABL_FUNC_SUPPORT
 /* Os utility link: printk, scanf */
 RTMP_OS_ABL_OPS RaOsOps, *pRaOsOps = &RaOsOps;
@@ -2965,18 +2969,31 @@ VOID UserCfgExit(RTMP_ADAPTER *pAd)
 
 	NdisFreeSpinLock(&pAd->MacTabLock);
 
+#ifdef RTMP_PCI_SUPPORT
+	NdisFreeSpinLock(&pAd->IndirectUpdateLock);
+#endif
+
+
 #ifdef MAC_REPEATER_SUPPORT
 	NdisFreeSpinLock(&pAd->ApCfg.ReptCliEntryLock);
 #endif /* MAC_REPEATER_SUPPORT */
-
-#ifdef CONFIG_AP_SUPPORT
-	IF_DEV_CONFIG_OPMODE_ON_AP(pAd)
-	{
 #ifdef BAND_STEERING
+	if (pAd->ApCfg.BandSteering) {
 		BndStrg_Release(pAd);
-#endif /* BAND_STEERING */
 	}
-#endif /* CONFIG_AP_SUPPORT */
+#endif /* BAND_STEERING */
+
+#ifdef MT_PS
+	NdisFreeSpinLock(&pAd->PSRetrieveLock);
+#endif
+
+#ifdef DOT11_SAE_SUPPORT
+	sae_cfg_deinit(pAd, &pAd->SaeCfg);
+#endif /* DOT11_SAE_SUPPORT */
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+	group_info_bi_deinit();
+#endif
+
 }
 
 
@@ -3896,38 +3913,16 @@ VOID UserCfgInit(RTMP_ADAPTER *pAd)
 #endif /* DOT11R_FT_SUPPORT */
 #endif /* CONFIG_AP_SUPPORT */
 
-#ifdef CONFIG_STA_SUPPORT
-#ifdef PCIE_PS_SUPPORT
-	RTMP_SET_PSFLAG(pAd, fRTMP_PS_CAN_GO_SLEEP);
-#endif /* PCIE_PS_SUPPORT */
-#ifdef DOT11Z_TDLS_SUPPORT
-		pAd->StaCfg.TdlsInfo.bTDLSCapable = FALSE;
-		pAd->StaCfg.TdlsInfo.TdlsChSwitchSupp = TRUE;
-		pAd->StaCfg.TdlsInfo.TdlsPsmSupp = FALSE;
-		pAd->StaCfg.TdlsInfo.TdlsKeyLifeTime = TDLS_LEY_LIFETIME;
-#ifdef TDLS_AUTOLINK_SUPPORT
-		initList(&pAd->StaCfg.TdlsInfo.TdlsDiscovPeerList);
-		NdisAllocateSpinLock(&pAd->StaCfg.TdlsInfo.TdlsDiscovPeerListSemLock);
-		initList(&pAd->StaCfg.TdlsInfo.TdlsBlackList);
-		NdisAllocateSpinLock(&pAd->StaCfg.TdlsInfo.TdlsBlackListSemLock);
-
-		pAd->StaCfg.TdlsInfo.TdlsAutoSetupRssiThreshold = TDLS_AUTO_SETUP_RSSI_THRESHOLD;
-		pAd->StaCfg.TdlsInfo.TdlsAutoTeardownRssiThreshold = TDLS_AUTO_TEARDOWN_RSSI_THRESHOLD;
-		pAd->StaCfg.TdlsInfo.TdlsRssiMeasurementPeriod = TDLS_RSSI_MEASUREMENT_PERIOD;
-		pAd->StaCfg.TdlsInfo.TdlsDisabledPeriodByTeardown = TDLS_DISABLE_PERIOD_BY_TEARDOWN;
-		pAd->StaCfg.TdlsInfo.TdlsAutoDiscoveryPeriod = TDLS_AUTO_DISCOVERY_PERIOD;
-#endif /* TDLS_AUTOLINK_SUPPORT */
-#endif /* DOT11Z_TDLS_SUPPORT */
-#endif /* CONFIG_STA_SUPPORT */
+#ifdef DOT11_SAE_SUPPORT
+	sae_cfg_init(pAd, &pAd->SaeCfg);
+#endif /* DOT11_SAE_SUPPORT */
 
 	pAd->RxAnt.Pair1PrimaryRxAnt = 0;
 	pAd->RxAnt.Pair1SecondaryRxAnt = 1;
+	pAd->MaxTxPwr = 27;
 
 		pAd->RxAnt.EvaluatePeriod = 0;
 		pAd->RxAnt.RcvPktNumWhenEvaluate = 0;
-#ifdef CONFIG_STA_SUPPORT
-		pAd->RxAnt.Pair1AvgRssi[0] = pAd->RxAnt.Pair1AvgRssi[1] = 0;
-#endif /* CONFIG_STA_SUPPORT */
 #ifdef CONFIG_AP_SUPPORT
 		pAd->RxAnt.Pair1AvgRssiGroup1[0] = pAd->RxAnt.Pair1AvgRssiGroup1[1] = 0;
 		pAd->RxAnt.Pair1AvgRssiGroup2[0] = pAd->RxAnt.Pair1AvgRssiGroup2[1] = 0;

@@ -3758,6 +3758,40 @@ VOID BssTableDeleteEntry(BSS_TABLE *Tab, UCHAR *pBssid, UCHAR Channel)
 	}
 }
 
+#ifdef APCLI_OWE_SUPPORT
+static VOID update_bss_by_owe_trans(struct _RTMP_ADAPTER *ad,
+				    ULONG bss_idx,
+				    UCHAR *pair_bssid,
+				    UCHAR *pair_ssid,
+				    UCHAR pair_ssid_len)
+{
+	BSS_ENTRY *extracted_trans_bss = &ad->ScanTab.BssEntry[bss_idx];
+
+	if (MAC_ADDR_EQUAL(extracted_trans_bss->Bssid, pair_bssid)) {
+		if (extracted_trans_bss->Hidden == 1) {
+			/*double confirm the hidden bss is OWE AKM*/
+			if (extracted_trans_bss->AuthMode != Ndis802_11AuthModeOWE)
+				MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+					("%s : %02x-%02x-%02x-%02x-%02x-%02x, hidden SSID but not OWE_AKM:0x%x!?\n",
+					__func__,
+					PRINT_MAC(extracted_trans_bss->Bssid),
+					extracted_trans_bss->AuthMode));
+
+				extracted_trans_bss->hide_owe_bss = TRUE;
+
+				extracted_trans_bss->bhas_owe_trans_ie = TRUE;
+
+
+			MTWF_LOG(DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
+					("%s : %02x-%02x-%02x-%02x-%02x-%02x, update hidden SSID:%s\n",
+					__func__,
+					PRINT_MAC(extracted_trans_bss->Bssid),
+					extracted_trans_bss->Ssid));
+		}
+	}
+}
+#endif
+
 
 /*! \brief
  *	\param 
@@ -3855,9 +3889,16 @@ VOID BssEntrySet(
 	NdisMoveMemory(pBss->FixIEs.Timestamp, &ie_list->TimeStamp, 8);
 	pBss->FixIEs.BeaconInterval = ie_list->BeaconPeriod;
 	pBss->FixIEs.Capabilities = ie_list->CapabilityInfo;
-#ifdef CUSTOMER_DCC_FEATURE
+#if defined(CUSTOMER_DCC_FEATURE) || defined(NEIGHBORING_AP_STAT)
 	pBss->LastBeaconRxTime = jiffies_to_msecs(jiffies);
 #endif
+
+#ifdef APCLI_OWE_SUPPORT
+	NdisZeroMemory(pBss->owe_trans_ie, MAX_VIE_LEN);
+	pBss->owe_trans_ie_len = 0;
+	pBss->bhas_owe_trans_ie = FALSE;
+#endif
+
 	/* New for microsoft Variable IEs*/
 	if (LengthVIE != 0)
 	{
@@ -3996,98 +4037,56 @@ VOID BssEntrySet(
 													pEid, 
 													&pBss->WscDPIDFromWpsAP);
 #endif /* WSC_INCLUDED */
-#ifdef CONFIG_STA_SUPPORT
-						if ((pEid->Len + 2) > MAX_CUSTOM_LEN)
-						{
-							pBss->WpsIE.IELen = 0;
-							break;
-						}
-						pBss->WpsIE.IELen = pEid->Len + 2;
-						NdisMoveMemory(pBss->WpsIE.IE, pEid, pBss->WpsIE.IELen);
-#endif /* CONFIG_STA_SUPPORT */
 						break;
 					}
-#ifdef SMART_MESH
-					if ((pEid->Len >= NTGR_OUI_LEN) && NdisEqualMemory(pEid->Octet, NETGEAR_OUI, NTGR_OUI_LEN))
-					{
-						Set_Check_RadarChannelAP(pAd,ie_list->Channel, pBss);
-						if(pEid->Len > NTGR_OUI_LEN)
-						{
 #ifdef MWDS
-							pBss->bSupportMWDS = (pEid->Octet[3] & 0x01) ? TRUE : FALSE;
-#endif /* MWDS */
-							pBss->bSupportSmartMesh = (pEid->Octet[3] & 0x02) ? TRUE : FALSE;
-#ifdef WSC_AP_SUPPORT
-#ifdef SMART_MESH_HIDDEN_WPS
-							pBss->bSupportHiddenWPS = (pEid->Octet[3] & 0x04) ? TRUE : FALSE;
-							if((pEid->Len - NTGR_OUI_LEN) >= NTGR_CUSTOM_IE_MAX_LEN)
-							{
-							    pBss->bRunningHiddenWPS = (pEid->Octet[5] & HIDDEN_WPS_STATE_RUNNING) ? TRUE : FALSE;
-							    pBss->bHiddenWPSRegistrar = (pEid->Octet[5] & HIDDEN_WPS_ROLE_REGISTRAR) ? TRUE : FALSE;
-							}
-#endif /* SMART_MESH_HIDDEN_WPS */
-#endif /* WSC_AP_SUPPORT */
-						}
-						break;
-					}			
-#endif /* defined(SMART_MESH) */
-#ifdef CONFIG_STA_SUPPORT
-					if (NdisEqualMemory(pEid->Octet, WPA_OUI, 4))
+					check_vendor_ie(pAd, (UCHAR *)pEid, &(ie_list->vendor_ie));
+					if(ie_list->vendor_ie.mtk_cap_found)
 					{
-						if ((pEid->Len + 2) > MAX_CUSTOM_LEN)
-						{
-							pBss->WpaIE.IELen = 0;
-							break;
-						}
-						pBss->WpaIE.IELen = pEid->Len + 2;
-						NdisMoveMemory(pBss->WpaIE.IE, pEid, pBss->WpaIE.IELen);
+						if(ie_list->vendor_ie.support_mwds)
+							pBss->bSupportMWDS = TRUE;
+						else
+							pBss->bSupportMWDS = FALSE;
 					}
-#endif /* CONFIG_STA_SUPPORT */
+#endif /* MWDS */
+#ifdef APCLI_OWE_SUPPORT
+					if (NdisEqualMemory(pEid->Octet, OWE_TRANS_OUI, 4)) {
+						ULONG bss_idx = BSS_NOT_FOUND;
+						UCHAR pair_ch = 0;
+						UCHAR pair_bssid[MAC_ADDR_LEN] = {0};
+						UCHAR pair_ssid[MAX_LEN_OF_SSID] = {0};
+						UCHAR pair_band = 0;
+						UCHAR pair_ssid_len = 0;
+
+						NdisZeroMemory(pBss->owe_trans_ie, MAX_VIE_LEN);
+						NdisMoveMemory(pBss->owe_trans_ie, pEid->Octet + 4, pEid->Len - 4);
+						pBss->owe_trans_ie_len = pEid->Len - 4;
+
+						pBss->bhas_owe_trans_ie = TRUE;
+
+						extract_pair_owe_bss_info(pEid->Octet + 4,
+									  pEid->Len - 4,
+									  pair_bssid,
+									  pair_ssid,
+									  &pair_ssid_len,
+									  &pair_band,
+									  &pair_ch);
+						if (pair_ch != 0)
+							bss_idx = BssTableSearch(&pAd->ScanTab, pair_bssid, pair_ch);
+						else
+							bss_idx = BssTableSearch(&pAd->ScanTab,
+										pair_bssid, ie_list->Channel);
+
+						if (bss_idx != BSS_NOT_FOUND)
+							update_bss_by_owe_trans(pAd,
+										bss_idx,
+										pair_bssid,
+										pair_ssid,
+										pair_ssid_len);
+					}
+#endif
 					break;
 
-#ifdef CONFIG_STA_SUPPORT
-				case IE_RSN:
-					if (NdisEqualMemory(pEid->Octet + 2, RSN_OUI, 3))
-					{
-						if ((pEid->Len + 2) > MAX_CUSTOM_LEN)
-						{
-							pBss->RsnIE.IELen = 0;
-							break;
-						}
-						pBss->RsnIE.IELen = pEid->Len + 2;
-						NdisMoveMemory(pBss->RsnIE.IE, pEid, pBss->RsnIE.IELen);
-					}
-					break;
-#ifdef WAPI_SUPPORT
-				case IE_WAPI:
-					if (NdisEqualMemory(pEid->Octet + 4, WAPI_OUI, 3))
-					{
-						UCHAR           idx;
-						snprintf((PSTRING) pBss->WapiIE.IE, sizeof(pBss->WapiIE.IE), "wapi_ie=%02x%02x", pEid->Eid, pEid->Len);
-						for (idx = 0; idx < pEid->Len; idx++)
-						{
-							snprintf((PSTRING) pBss->WapiIE.IE, sizeof(pBss->WapiIE.IE), "%s%02x", pBss->WapiIE.IE, (unsigned char)pEid->Octet[idx]);
-						}
-						pBss->WapiIE.IELen = (pEid->Len*2) + 8; /* 2: ID(1 byte), LEN (1 byte), 8: len of "wapi_ie="*/
-					}
-					break;
-#endif /* WAPI_SUPPORT */
-#ifdef EXT_BUILD_CHANNEL_LIST					
-				case IE_COUNTRY:					
-					NdisMoveMemory(&pBss->CountryString[0], pEid->Octet, 3);
-					pBss->bHasCountryIE = TRUE;
-					break;
-#endif /* EXT_BUILD_CHANNEL_LIST */
-#endif /* CONFIG_STA_SUPPORT */
-#if defined(DOT11R_FT_SUPPORT) || defined(DOT11K_RRM_SUPPORT)
-				case IE_FT_MDIE:
-					if (pEid->Len == sizeof(FT_MDIE))
-					{
-						pBss->bHasMDIE = TRUE;
-						NdisMoveMemory(&pBss->FT_MDIE, pEid->Octet, pEid->Len);
-					}
-					break;
-#endif /* defined(DOT11R_FT_SUPPORT) || defined(DOT11K_RRM_SUPPORT) */
 			}
 			Length = Length + 2 + (USHORT)pEid->Len;  /* Eid[1] + Len[1]+ content[Len]*/
 			pEid = (PEID_STRUCT)((UCHAR*)pEid + 2 + pEid->Len);        
@@ -4697,6 +4696,10 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 	USHORT							Count;
 	INT								Length;
 	NDIS_802_11_ENCRYPTION_STATUS	TmpCipher;
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+	UCHAR end_field = 0;
+	UCHAR res = TRUE;
+#endif
 
 	
 	/* WepStatus will be reset later, if AP announce TKIP or AES on the beacon frame.*/
@@ -4886,13 +4889,28 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 
 			case IE_RSN:
 				pRsnHeader = (PRSN_IE_HEADER_STRUCT) pTmp;
-				
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				res = wpa_rsne_sanity(pTmp, le2cpu16(pRsnHeader->Length) + 2, &end_field);
+				if (res == FALSE)
+					break;
+
+				if (end_field < RSN_FIELD_GROUP_CIPHER)
+					pBss->WPA2.GroupCipher = Ndis802_11AESEnable;
+				if (end_field < RSN_FIELD_PAIRWISE_CIPHER)
+					pBss->WPA2.GroupCipher = Ndis802_11AESEnable;
+				if (end_field < RSN_FIELD_AKM)
+					pBss->AuthMode = Ndis802_11AuthModeWPA2PSK;
+#endif
 				/* 0. Version must be 1*/
 				if (le2cpu16(pRsnHeader->Version) != 1)
 					break;
 				pTmp   += sizeof(RSN_IE_HEADER_STRUCT);
 
 				/* 1. Check group cipher*/
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				if (end_field < RSN_FIELD_GROUP_CIPHER)
+					break;
+#endif
 				pCipher = (PCIPHER_SUITE_STRUCT) pTmp;
 				if (!RTMPEqualMemory(pTmp, RSN_OUI, 3))
 					break;
@@ -4919,6 +4937,10 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 				pTmp   += sizeof(CIPHER_SUITE_STRUCT);
 
 				/* 2. Get pairwise cipher counts*/
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				if (end_field < RSN_FIELD_PAIRWISE_CIPHER)
+					break;
+#endif
 				/*Count = *(PUSHORT) pTmp;*/
 				Count = (pTmp[1]<<8) + pTmp[0];
 				pTmp   += sizeof(USHORT);			
@@ -4960,6 +4982,10 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 				}
 				
 				/* 4. get AKM suite counts*/
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				if (end_field < RSN_FIELD_AKM)
+					break;
+#endif
 				/*Count	= *(PUSHORT) pTmp;*/
 				Count = (pTmp[1]<<8) + pTmp[0];
 				pTmp   += sizeof(USHORT);
@@ -5009,6 +5035,16 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 #endif /* DOT11W_PMF_SUPPORT */
 
 							break;
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+						case 8:
+							pBss->AuthMode = Ndis802_11AuthModeWPA3PSK;
+							break;
+
+						case 18:
+							pBss->AuthMode = Ndis802_11AuthModeOWE;
+							break;
+#endif
+
 						default:
 							if (pBss->AuthMode == Ndis802_11AuthModeOpen)
 								pBss->AuthMode = Ndis802_11AuthModeMax;
@@ -5033,6 +5069,10 @@ VOID BssCipherParse(BSS_ENTRY *pBss)
 				pBss->WepStatus   = pBss->WPA2.PairCipher;					
 				
 				/* 6. Get RSN capability*/
+#ifdef APCLI_SECURITY_IMPROVEMENT_SUPPORT
+				if (end_field < RSN_FIELD_RSN_CAP)
+					break;
+#endif
 				/*pBss->WPA2.RsnCapability = *(PUSHORT) pTmp;*/
 				pBss->WPA2.RsnCapability = (pTmp[1]<<8) + pTmp[0];
 				pTmp += sizeof(USHORT);

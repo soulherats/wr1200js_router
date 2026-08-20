@@ -71,9 +71,13 @@ function initial(){
 
 	if(document.form.wl_auth_mode.value == "psk"){
 		if(document.form.wl_wpa_mode.value == "0")
-			document.form.wl_auth_mode[4].selected = true;
+			document.form.wl_auth_mode[5].selected = true;
 		else if(document.form.wl_wpa_mode.value == "1")
 			document.form.wl_auth_mode[2].selected = true;
+		else if(document.form.wl_wpa_mode.value == "5")
+			document.form.wl_auth_mode[4].selected = true;
+		else if(document.form.wl_wpa_mode.value == "6")
+			document.form.wl_auth_mode[6].selected = true;
 		else
 			document.form.wl_auth_mode[3].selected = true;
 	}
@@ -103,8 +107,12 @@ function show_middle_status_router(){
 			security_mode = "WPA-Personal";
 		else if(wpa_mode == "2")
 			security_mode = "WPA2-Personal";
+		else if(wpa_mode == "5")
+			security_mode = "WPA3-Personal";
 		else if(wpa_mode == "0")
 			security_mode = "WPA-Auto-Personal";
+		else if(wpa_mode == "6")
+			security_mode = "WPA2-WPA3-Mixed";
 	}
 	else if(auth_mode == "wpa"){
 		if(wpa_mode == "3")
@@ -200,10 +208,16 @@ function wps_status_poll(){
 
 function wl_wps_change(){
 	var mode = document.form.wl_auth_mode.value;
+	var opts = document.form.wl_auth_mode.options;
 	var wl_close = document.form.wl_closed.value;
 	var wl_radio = document.form.wl_radio_x.value;
 
-	if( wl_radio == 1 && (mode == "open" || mode == "psk") && wl_close == 0) {
+	if( opts[opts.selectedIndex].text == "WPA3-Personal" || opts[opts.selectedIndex].text == "WPA2-WPA3-Mixed") {
+		// WPA3 is not compatible with WPS: force off and hide the setting
+		document.form.wl_WPS.value = "0";
+		$("wl_WPS").style.display = "none";
+		$("wps_button").style.display = "none";
+	} else if( wl_radio == 1 && (mode == "open" || mode == "psk") && wl_close == 0) {
 		$("wl_WPS").style.display = "";
 		$("wps_button").style.display = (document.form.wl_WPS.value == 0) ? "none" : "";
 	} else {
@@ -217,6 +231,7 @@ function wl_auth_mode_change(isload){
 	var mode = document.form.wl_auth_mode.value;
 	var opts = document.form.wl_auth_mode.options;
 	var new_array;
+	var cur_pmf;
 	var cur_crypto;
 	var cur_key_index, cur_key_obj;
 
@@ -242,11 +257,37 @@ function wl_auth_mode_change(isload){
 	else
 		$("wl_wpa_psk").style.display = "none";
 
-	if(opts[opts.selectedIndex].text == "WPA2-Personal" || opts[opts.selectedIndex].text == "WPA2-Enterprise (Radius)")
-		$("wl_pmf").style.display = "";
-	else {
-		document.form.wl_pmf.value = 0;
+	for(var i = 0; i < document.form.wl_pmf.length; ++i)
+		if(document.form.wl_pmf[i].selected){
+			cur_pmf = document.form.wl_pmf[i].value;
+			break;
+		}
+
+	free_options(document.form.wl_pmf);
+	$("wl_pmf").style.display = "";
+	if(opts[opts.selectedIndex].text == "WPA2-Personal" || opts[opts.selectedIndex].text == "WPA2-Enterprise (Radius)") {
+		new_array = new Array("<#PMF_Disabled#>","<#PMF_Capable#>","<#PMF_Mandatory#>");
+	} else if (opts[opts.selectedIndex].text == "WPA3-Personal" || opts[opts.selectedIndex].text == "Enhanced Open") {
+		new_array = new Array("<#PMF_Mandatory#>");
+	} else if (opts[opts.selectedIndex].text == "WPA2-WPA3-Mixed") {
+		new_array = new Array("<#PMF_Capable#>");
+	} else {
 		$("wl_pmf").style.display = "none";
+		new_array = new Array("<#PMF_Disabled#>");
+	}
+
+	for(var i in new_array){
+		var tmp;
+		if (new_array[i] == "<#PMF_Disabled#>")
+			tmp = 0;
+		else if (new_array[i] == "<#PMF_Capable#>")
+			tmp = 1;
+		else
+			tmp = 2;
+		document.form.wl_pmf[i] = new Option(new_array[i], tmp);
+		document.form.wl_pmf[i].value = tmp;
+		if(tmp == cur_pmf)
+			document.form.wl_pmf[i].selected = true;
 	}
 
 	for(var i = 0; i < document.form.wl_crypto.length; ++i)
@@ -258,7 +299,7 @@ function wl_auth_mode_change(isload){
 	if(mode == "psk"){
 		if(opts[opts.selectedIndex].text == "WPA-Personal")
 			new_array = new Array("TKIP");
-		else if(opts[opts.selectedIndex].text == "WPA2-Personal")
+		else if(opts[opts.selectedIndex].text == "WPA2-Personal" || opts[opts.selectedIndex].text == "WPA3-Personal" || opts[opts.selectedIndex].text == "WPA2-WPA3-Mixed")
 			new_array = new Array("AES");
 		else
 			new_array = new Array("AES", "TKIP+AES");
@@ -430,8 +471,12 @@ function change_auth_mode(auth_mode_obj){
 			document.form.wl_wpa_mode.value = "1";
 		else if(opts[opts.selectedIndex].text == "WPA2-Personal")
 			document.form.wl_wpa_mode.value="2";
+		else if(opts[opts.selectedIndex].text == "WPA3-Personal")
+			document.form.wl_wpa_mode.value="5";
 		else if(opts[opts.selectedIndex].text == "WPA-Auto-Personal")
 			document.form.wl_wpa_mode.value="0";
+		else if(opts[opts.selectedIndex].text == "WPA2-WPA3-Mixed")
+			document.form.wl_wpa_mode.value="6";
 		else if(opts[opts.selectedIndex].text == "WPA-Enterprise (Radius)")
 			document.form.wl_wpa_mode.value="3";
 		else if(opts[opts.selectedIndex].text == "WPA-Auto-Enterprise (Radius)")
@@ -750,7 +795,9 @@ window.onunload  = function(){
 		<option value="shared" <% nvram_match_x("","wl_auth_mode", "shared","selected"); %>>Shared Key</option>
 		<option value="psk" <% nvram_double_match_x("", "wl_auth_mode", "psk", "", "wl_wpa_mode", "1", "selected"); %>>WPA-Personal</option>
 		<option value="psk" <% nvram_double_match_x("", "wl_auth_mode", "psk", "", "wl_wpa_mode", "2", "selected"); %>>WPA2-Personal</option>
+		<option value="psk" <% nvram_double_match_x("", "wl_auth_mode", "psk", "", "wl_wpa_mode", "5", "selected"); %>>WPA3-Personal</option>
 		<option value="psk" <% nvram_double_match_x("", "wl_auth_mode", "psk", "", "wl_wpa_mode", "0", "selected"); %>>WPA-Auto-Personal</option>
+		<option value="psk" <% nvram_double_match_x("", "wl_auth_mode", "psk", "", "wl_wpa_mode", "6", "selected"); %>>WPA2-WPA3-Mixed</option>
 		<option value="wpa" <% nvram_double_match_x("", "wl_auth_mode", "wpa", "", "wl_wpa_mode", "3", "selected"); %>>WPA-Enterprise (Radius)</option>
 		<option value="wpa2" <% nvram_match_x("", "wl_auth_mode", "wpa2", "selected"); %>>WPA2-Enterprise (Radius)</option>
 		<option value="wpa" <% nvram_double_match_x("", "wl_auth_mode", "wpa", "", "wl_wpa_mode", "4", "selected"); %>>WPA-Auto-Enterprise (Radius)</option>

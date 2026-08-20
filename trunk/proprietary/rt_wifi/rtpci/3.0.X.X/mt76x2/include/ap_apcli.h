@@ -99,11 +99,15 @@ MAC_TABLE_ENTRY *ApCliTableLookUpByWcid(
 	IN UCHAR wcid,
 	IN UCHAR *pAddrs);
 	
-BOOLEAN 	ApCliValidateRSNIE(
+BOOLEAN ApCliValidateRSNIE(
 	IN RTMP_ADAPTER *pAd, 
-	IN 		PEID_STRUCT    	pEid_ptr,
-	IN		USHORT			eid_len,
-	IN		USHORT			idx);
+	IN PEID_STRUCT pEid_ptr,
+	IN USHORT eid_len,
+	IN USHORT idx
+#ifdef APCLI_OWE_SUPPORT
+	, IN UCHAR Privacy
+#endif
+);
 
 
 VOID ApCli_Remove(
@@ -303,6 +307,82 @@ VOID ApCliRxOpenWEPCheck(
 	IN RTMP_ADAPTER *pAd,
 	IN RX_BLK *pRxBlk,
 	IN BOOLEAN bSuccessPkt);
+
+#ifdef APCLI_DOT11W_PMF_SUPPORT
+#ifdef DOT11W_PMF_SUPPORT
+INT Set_ApCliPMFMFPC_Proc(
+	IN PRTMP_ADAPTER pAd,
+	IN	RTMP_STRING *arg);
+
+INT Set_ApCliPMFMFPR_Proc(
+	IN PRTMP_ADAPTER pAd,
+	IN	RTMP_STRING *arg);
+
+INT Set_ApCliPMFSHA256_Proc(
+	IN PRTMP_ADAPTER pAd,
+	IN	RTMP_STRING *arg);
+#endif /* DOT11W_PMF_SUPPORT */
+#endif /* APCLI_DOT11W_PMF_SUPPORT */
+#ifdef APCLI_SAE_SUPPORT
+INT set_apcli_sae_group_proc(
+	IN PRTMP_ADAPTER pAd,
+	IN RTMP_STRING *arg);
+#endif
+
+#ifdef APCLI_OWE_SUPPORT
+INT set_apcli_owe_group_proc(
+	IN PRTMP_ADAPTER pAd,
+	IN RTMP_STRING *arg);
+#endif
+
+#if defined(APCLI_SAE_SUPPORT) || defined(APCLI_OWE_SUPPORT)
+
+INT apcli_add_pmkid_cache(
+	IN	PRTMP_ADAPTER	pAd,
+	IN UCHAR *paddr,
+	IN UCHAR *pmkid,
+	IN UCHAR *pmk,
+	IN UINT8 pmk_len,
+	IN UINT8 if_index
+#ifdef MAC_REPEATER_SUPPORT
+	, IN UINT8 cli_idx
+#endif
+	);
+
+INT apcli_search_pmkid_cache(
+	IN	PRTMP_ADAPTER	pAd,
+	IN UCHAR *paddr,
+	IN UCHAR if_index
+#ifdef MAC_REPEATER_SUPPORT
+	, IN UINT8 cli_idx
+#endif
+	);
+
+VOID apcli_delete_pmkid_cache(
+	IN	PRTMP_ADAPTER	pAd,
+	IN UCHAR *paddr,
+	IN UCHAR if_index
+#ifdef MAC_REPEATER_SUPPORT
+	, IN UINT8 cli_idx
+#endif
+	);
+
+VOID apcli_delete_pmkid_cache_all(
+	IN	PRTMP_ADAPTER	pAd,
+	IN UCHAR if_index);
+
+INT set_apcli_del_pmkid_list(
+	IN PRTMP_ADAPTER pAd,
+	IN RTMP_STRING *arg);
+#endif
+
+#ifdef APCLI_OWE_SUPPORT
+
+VOID apcli_reset_owe_parameters(
+		IN	PRTMP_ADAPTER	pAd,
+		IN UCHAR if_index);
+
+#endif
 
 VOID ApCliSiteSurvey(
 	IN	RTMP_ADAPTER  		*pAd,

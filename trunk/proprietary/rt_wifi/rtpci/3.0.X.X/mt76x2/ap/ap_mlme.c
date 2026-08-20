@@ -443,6 +443,7 @@ BOOLEAN APMsgTypeSubst(
     OUT INT *MsgType) 
 {
     USHORT Seq;
+    USHORT Alg;
     UCHAR  EAPType;
     BOOLEAN     Return = FALSE;
 #ifdef WSC_AP_SUPPORT
@@ -548,9 +549,16 @@ BOOLEAN APMsgTypeSubst(
         case SUBTYPE_AUTH:
             /* get the sequence number from payload 24 Mac Header + 2 bytes algorithm */
             NdisMoveMemory(&Seq, &pFrame->Octet[2], sizeof(USHORT));
+#ifdef DOT11_SAE_SUPPORT
+            NdisMoveMemory(&Alg, &pFrame->Octet[0], sizeof(USHORT));
+#endif /* DOT11_SAE_SUPPORT */
             
 			*Machine = AP_AUTH_STATE_MACHINE;
-			if (Seq == 1)
+			if (Seq == 1
+#ifdef DOT11_SAE_SUPPORT
+				|| (Alg == AUTH_MODE_SAE && Seq == 2)
+#endif /* DOT11_SAE_SUPPORT */
+				)
 				*MsgType = APMT2_PEER_AUTH_REQ;
 			else if (Seq == 3)
 				*MsgType = APMT2_PEER_AUTH_CONFIRM;

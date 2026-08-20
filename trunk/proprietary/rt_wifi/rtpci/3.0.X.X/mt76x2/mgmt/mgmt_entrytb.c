@@ -548,7 +548,13 @@ MAC_TABLE_ENTRY *MacTableInsertEntry(
 				}
 #ifdef APCLI_SUPPORT
 				else if (IS_ENTRY_APCLI(pEntry))
+				{
 					RTMPInitTimer(pAd, &pEntry->RetryTimer, GET_TIMER_FUNCTION(WPARetryExec), pEntry, FALSE);
+#ifdef DOT11W_PMF_SUPPORT
+					RTMPInitTimer(pAd, &pEntry->SAQueryTimer, GET_TIMER_FUNCTION(PMF_SAQueryTimeOut), pEntry, FALSE);
+					RTMPInitTimer(pAd, &pEntry->SAQueryConfirmTimer, GET_TIMER_FUNCTION(PMF_SAQueryConfirmTimeOut), pEntry, FALSE);
+#endif /* DOT11W_PMF_SUPPORT */
+				}
 #endif /* APCLI_SUPPORT */
 			}
 #endif /* CONFIG_AP_SUPPORT */

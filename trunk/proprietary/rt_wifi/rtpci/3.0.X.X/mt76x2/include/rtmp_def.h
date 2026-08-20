@@ -486,13 +486,21 @@ enum WIFI_MODE{
 
 #define MAX_APCLI_NUM				0
 #ifdef APCLI_SUPPORT
-#undef	MAX_APCLI_NUM
-#define MAX_APCLI_NUM				1
-#ifdef APCLI_CONNECTION_TRIAL
-#undef	MAX_APCLI_NUM
+#undef MAX_APCLI_NUM
+#ifdef MULTI_APCLI_SUPPORT
 #define MAX_APCLI_NUM				2
-#endif /* APCLI_CONNECTION_TRIAL */
+#else /* MULTI_APCLI_SUPPORT*/
+#define MAX_APCLI_NUM				1
+#endif /* !MULTI_APCLI_SUPPORT */
 #endif /* APCLI_SUPPORT */
+
+#ifdef APCLI_SAE_SUPPORT
+enum _REPEATER_MLME_ENQ_IDX_CHK_TBL {
+	REPT_MLME_START_IDX = 64,
+	REPT_MLME_LAST_IDX = 95,
+	REPT_MLME_MAX_IDX = 96,/*shall not over this.*/
+};
+#endif
 
 #define MAX_P2P_NUM				0
 
@@ -631,6 +639,8 @@ enum WIFI_MODE{
 #define NUM_OF_SWFB			10
 
 #define NUM_OF_TID			8
+#define WMM_QUE_NUM			4 /* each sta has 4 Queues to mapping to each WMM AC */
+#define NUM_OF_UP			9 /*number of user priority: 2set WMM+ non QoS*/
 #define MAX_AID_BA                    4
 
 #define MAX_LEN_OF_BA_REC_TABLE          ((NUM_OF_TID * MAX_LEN_OF_MAC_TABLE)/2)	/*   (NUM_OF_TID*MAX_AID_BA + 32)        //Block ACK recipient */
@@ -755,6 +765,24 @@ enum WIFI_MODE{
 #define MLME_FAIL_NO_RESOURCE           0x52
 #define MLME_STATE_MACHINE_REJECT       0x53
 #define MLME_MAC_TABLE_FAIL             0x54
+
+#ifdef DOT11_SAE_SUPPORT
+#define MLME_INVALID_PMKID                53
+#define MLME_ANTI_CLOGGING_TOKEN_REQ      76
+#endif
+
+#if defined(DOT11_SAE_SUPPORT) || defined(CONFIG_OWE_SUPPORT)
+#define MLME_FINITE_CYCLIC_GROUP_NOT_SUPPORTED 77
+#endif
+
+#ifdef CONFIG_OWE_SUPPORT
+#define IE_WLAN_EXTENSION	255
+#define IE_EXTENSION_ID_ECDH	32
+#endif
+#ifdef WH_EZ_SETUP
+#define MLME_EZ_CONNECTION_LOOP			110
+#define MLME_EZ_DISCONNECT_NON_EZ		111
+#endif
 
 /* IE code */
 #define IE_SSID                         0
@@ -1327,7 +1355,12 @@ enum WIFI_MODE{
 #define APCLI_AUTH_REQ_IDLE                0
 #define APCLI_AUTH_WAIT_SEQ2               1
 #define APCLI_AUTH_WAIT_SEQ4               2
+#ifdef APCLI_SAE_SUPPORT
+#define APCLI_AUTH_WAIT_SAE					3
+#define APCLI_MAX_AUTH_STATE               4
+#else
 #define APCLI_MAX_AUTH_STATE               3
+#endif
 
 #define APCLI_AUTH_MACHINE_BASE            0
 #define APCLI_MT2_MLME_AUTH_REQ            0
@@ -1335,7 +1368,14 @@ enum WIFI_MODE{
 #define APCLI_MT2_PEER_AUTH_EVEN           2
 #define APCLI_MT2_PEER_DEAUTH              3
 #define APCLI_MT2_AUTH_TIMEOUT             4
+#ifdef APCLI_SAE_SUPPORT
+#define APCLI_MT2_MLME_SAE_AUTH_REQ        5
+#define APCLI_MT2_MLME_SAE_AUTH_COMMIT     6
+#define APCLI_MT2_MLME_SAE_AUTH_CONFIRM    7
+#define APCLI_MAX_AUTH_MSG                 8
+#else
 #define APCLI_MAX_AUTH_MSG                 5
+#endif
 
 #define APCLI_AUTH_FUNC_SIZE               (APCLI_MAX_AUTH_STATE * APCLI_MAX_AUTH_MSG)
 
