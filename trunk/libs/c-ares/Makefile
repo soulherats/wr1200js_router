@@ -26,6 +26,7 @@ configure:
 	cmake \
 	-DCMAKE_INSTALL_PREFIX=$(STAGEDIR) \
 	-DCMAKE_TOOLCHAIN_FILE=../../cross-mipsel-linux.cmake \
+	-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 	.. \
 	)
 
