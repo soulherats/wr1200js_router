@@ -1,0 +1,23 @@
+# build products
+*.o
+*.a
+*.d
+config_done
+config.status
+trunk/.config
+trunk/.config.old
+trunk/images/
+trunk/stage/
+trunk/romfs/
+trunk/merge/*/rootfs/
+
+# editor / autotools leftovers
+*~
+*.swp
+*.swo
+*.orig
+*.rej
+
+# OS noise
+.DS_Store
+Thumbs.db

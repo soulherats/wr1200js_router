@@ -839,7 +839,6 @@ function getHash(){
                                     <th width="50%"><#VPNS_Type#></th>
                                     <td>
                                         <select name="vpns_type" class="input" onchange="change_vpns_type();">
-                                            <option value="0" <% nvram_match_x("", "vpns_type", "0","selected"); %>>PPTP</option>
                                             <option value="1" <% nvram_match_x("", "vpns_type", "1","selected"); %>>L2TP (w/o IPSec)</option>
                                             <option value="2" <% nvram_match_x("", "vpns_type", "2","selected"); %>>OpenVPN</option>
                                         </select>

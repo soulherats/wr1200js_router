@@ -276,8 +276,8 @@ start_vpn_server(void)
 	} else {
 		nvram_set_int_temp("l2tp_srv_t", 0);
 		
-		/* execute pptpd daemon */
-		return eval("/usr/sbin/pptpd", "-c", vpns_cfg);
+		/* PPTP server support was removed from this fork */
+		return -1;
 	}
 
 	return 0;
