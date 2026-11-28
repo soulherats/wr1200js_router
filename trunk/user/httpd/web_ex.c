@@ -2084,22 +2084,44 @@ exit:
 	return 0;
 }
 
+static int
+wps_status_hook(int eid, webs_t wp, int argc, char **argv)
+{
+	FILE *fp = NULL;
+	char buf[128];
+	int status = -1;
+
+	doSystem("/bin/iwpriv %s get_wsc_status > /tmp/wsc_status 2>&1", IFNAME_5G_MAIN);
+	fp = fopen("/tmp/wsc_status", "r");
+	if (fp) {
+		while (fgets(buf, sizeof(buf), fp)) {
+			char *p = strstr(buf, "WSC_Status=");
+			if (p && sscanf(p, "WSC_Status=%d", &status) == 1)
+				break;
+		}
+		fclose(fp);
+	}
+	websWrite(wp, "{\"status\": %d}", status);
+	return 0;
+}
+
 int
 ej_decode_link(int eid, webs_t wp, int argc, char **argv)
 {
 	int sys_result;
 	char ss_file[] = "/tmp/ss_link";
+	FILE* fp = NULL;
+	char buf[MAX_FILE_LINE_SIZE];
 	if (!get_login_safe()) goto exit;
-	sys_result = doSystem("/usr/bin/decode \"%s\"", nvram_safe_get("ss_link"));
-	if (!sys_result && f_exists(ss_file)) {
-		FILE* fp = fopen(ss_file, "r");
-		char buf[MAX_FILE_LINE_SIZE];
-		if (fp == NULL) return -1;
-		while (fgets(buf, sizeof(buf), fp)!=NULL){
-			fputs(buf, wp);
-		}
-		fclose(fp);
+	if (!f_exists(ss_file)) {
+		sys_result = doSystem("/usr/bin/decode \"%s\"", nvram_safe_get("ss_link"));
 	}
+	fp = fopen(ss_file, "r");
+	if (fp == NULL) return -1;
+	while (fgets(buf, sizeof(buf), fp)!=NULL){
+		fputs(buf, wp);
+	}
+	fclose(fp);
 exit:
 	return 0;
 }
@@ -2863,6 +2885,42 @@ static int ej_get_static_client(int eid, webs_t wp, int argc, char **argv)
 
 	file_unlock(lock);
 
+	return 0;
+}
+
+static int ej_ipv6_neigh_list(int eid, webs_t wp, int argc, char **argv)
+{
+	FILE *fp;
+	char line[256], addr[128], ll[16], mac[32];
+	int first;
+
+	/* actively refresh IPv6 neighbors (multicast NS to all nodes) */
+	system("ping6 -c 1 -W 1 -I br0 ff02::1 >/dev/null 2>&1");
+
+	first = 1;
+	fp = popen("ip -6 neigh show dev br0 2>/dev/null", "r");
+	if (fp) {
+		while (fgets(line, sizeof(line), fp)) {
+			/* format: ADDR lladdr MAC STATE */
+			if (sscanf(line, "%127s %15s %31s", addr, ll, mac) == 3
+				&& strcmp(ll, "lladdr") == 0
+				&& strncmp(addr, "fe80:", 5) != 0) {
+				if (first)
+					first = 0;
+				else
+					websWrite(wp, ",");
+				websWrite(wp, "[\"%s\",\"%s\"]", mac, addr);
+			}
+		}
+		pclose(fp);
+	}
+
+	return 0;
+}
+
+static int ej_wol_maclist(int eid, webs_t wp, int argc, char **argv)
+{
+	websWrite(wp, "%s", nvram_safe_get("wol_maclist"));
 	return 0;
 }
 
@@ -4132,12 +4190,15 @@ struct ej_handler ej_handlers[] =
 	{ "wan_action", wan_action_hook},
 	{ "wol_action", wol_action_hook},
 	{ "wps_action", wps_action_hook},
+	{ "wps_status", wps_status_hook},
 	{ "ss_link_list", ej_decode_link},
 	{ "nf_values", nf_values_hook},
 	{ "get_parameter", ej_get_parameter},
 	{ "get_nvram_list", ej_get_nvram_list},
 	{ "get_flash_time", ej_get_flash_time},
 	{ "get_static_client", ej_get_static_client},
+	{ "ipv6_neigh_list", ej_ipv6_neigh_list},
+	{ "wol_maclist", ej_wol_maclist},
 	{ "get_static_ccount", ej_get_static_ccount},
 #ifndef WEBUI_HIDE_VPN
 	{ "get_vpns_client", ej_get_vpns_client},

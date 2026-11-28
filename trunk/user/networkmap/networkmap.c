@@ -316,46 +316,6 @@ lookup_client(unsigned int ip_addr)
 }
 
 static void
-lookup_dhcp_list(struct in_addr *dst_ip, NET_CLIENT* pnet_client){
-	FILE *fp = NULL;
-	int ret = 0;
-	int i;
-	char buff[256], dh_lease[32], dh_mac[64], dh_ip[64], dh_host[64];
-#if defined (USE_IPV6)
-	int ip6_count = 0;
-	struct in6_addr addr6;
-#endif
-	struct in_addr src_ip;
-
-	if (!(fp = fopen("/tmp/dnsmasq.leases", "r")))
-		return ret;
-
-	while (fgets(buff, sizeof(buff), fp)) {
-		if (sscanf(buff, "%31s %63s %63s %63s %*s", dh_lease, dh_mac, dh_ip, dh_host) != 4)
-			continue;
-		
-		if (strcmp(dh_lease, "duid") == 0)
-			continue;
-		
-#if defined (USE_IPV6)
-		if (inet_pton(AF_INET6, dh_ip, &addr6) != 0) {
-			ip6_count++;
-			continue;
-		}
-#endif
-		if (!inet_aton(dh_ip, &src_ip))
-                        continue;
-		
-		if (src_ip.s_addr == dst_ip->s_addr && is_valid_hostname(dh_host)) {
-			strncpy(pnet_client->device_name, dh_host, 18);
-			pnet_client->device_name[18] = 0;
-			break;
-		}
-	}
-	fclose(fp);		
-}
-
-static void
 lookup_static_dhcp_list(struct in_addr *dst_ip, NET_CLIENT* pnet_client)
 {
 	int i, i_max;
@@ -398,6 +358,16 @@ fixup_hostname(NET_CLIENT* pnet_client)
 
 	hname[18] = '\0';
 	trim_r(hname);
+
+	/* strip lan domain suffix (e.g. "wlan0.lan" -> "wlan0") */
+	{
+		char *dot = strchr(hname, '.');
+		if (dot) {
+			const char *dom = nvram_safe_get("lan_domain");
+			if (dom && *dom && !strcmp(dot + 1, dom))
+				*dot = '\0';
+		}
+	}
 }
 
 static int
@@ -418,8 +388,17 @@ resolve_hostname(struct in_addr *dst_ip, NET_CLIENT *pnet_client)
 	strncpy(pnet_client->device_name, hname, 18);
 	fixup_hostname(pnet_client);
 
-	if (!pnet_client->device_name[0])
+	/*
+	 * Some resolvers (e.g. uClibc getnameinfo) return the numeric
+	 * address itself even with NI_NAMEREQD.  That is not a useful
+	 * hostname: report failure so the caller falls back to the static
+	 * DHCP list instead of storing the IP as the device name.
+	 */
+	if (!pnet_client->device_name[0] ||
+	    !strcmp(pnet_client->device_name, inet_ntoa(*dst_ip))) {
+		pnet_client->device_name[0] = '\0';
 		return -1;
+	}
 
 	return 0;
 }
@@ -638,19 +617,23 @@ nmap_receive_arp(void)
 				find_all_app(&my_ipaddr, &src_addr, item);
 				fixup_hostname(item);
 				if (!item->device_name[0]) {
-					lookup_dhcp_list(&src_addr, item);
 					lookup_static_dhcp_list(&src_addr, item);
 				}
 
 				if (!item->device_name[0]) {
 					FILE *fp;
 					char buff[30], mac[18], oui[9];
+					char item_mac[18];
+					snprintf(item_mac, sizeof(item_mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+						item->mac_addr[0], item->mac_addr[1], item->mac_addr[2],
+						item->mac_addr[3], item->mac_addr[4], item->mac_addr[5]);
 					fp = popen("/bin/iwpriv rai0 oui", "r");
 					if (fp) {
 						while (fgets(buff, sizeof(buff), fp)) {
-							if (sscanf(buff, "%s %s", mac, oui) != 2)
+							if (sscanf(buff, "%17s %8s", mac, oui) != 2)
 								continue;
-							if (!strcmp(oui, "00:17:F2")) {
+							if (!strcasecmp(mac, item_mac) &&
+							    !strcasecmp(oui, "00:17:F2")) {
 								strcpy(item->device_name, "iphone");
 								break;
 							}

@@ -23,10 +23,14 @@ download_test:
 extract_test:
 	( if [ ! -d $(SRC_NAME) ]; then \
 		tar zxf $(SRC_NAME).tar.gz; \
+		patch -p0 < 001-rdnss-stateless-lan.patch; \
 	fi )
 
 clean:
-	$(MAKE) -C $(SRC_NAME) clean
+	if [ -f $(SRC_NAME)/Makefile ] ; then \
+		$(MAKE) -C $(SRC_NAME) clean ; \
+	fi ; \
+	rm -rf $(SRC_NAME)
 	rm -f dnsmasq
 
 romfs:

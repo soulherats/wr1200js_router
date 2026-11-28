@@ -1,6 +1,6 @@
 THISDIR = $(shell pwd)
 
-SRC_SS_NAME=shadowsocks-libev-3.3.5
+SRC_SS_NAME=shadowsocks-libev-3.3.6
 #https://github.com/shadowsocks/shadowsocks-libev.git
 
 SRC_SSR_NAME=shadowsocksr-libev-master
@@ -15,7 +15,7 @@ all: gfwlist_dl extract_test config_test
 ifeq ($(CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS),y)
 	$(MAKE) -j$(HOST_NCPU) -C $(SRC_SSR_NAME)
 endif
-	$(MAKE) -j$(HOST_NCPU) -C $(SRC_SS_NAME)
+	$(MAKE) -j$(HOST_NCPU) -C $(SRC_SS_NAME)/build
 
 gfwlist_dl:
 ifeq ($(CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS),y)
@@ -51,7 +51,7 @@ config_test: config_ss
 endif
 
 config_ss:
-	( if [ -f ./ss_config_done ]; then \
+	( if [ -f $(SRC_SS_NAME)/build/Makefile ]; then \
 		echo "the same configuration"; \
 	else \
 		make configure_ss && touch ss_config_done; \
@@ -79,15 +79,23 @@ configure_ssr:
 	)
 
 configure_ss:
-	( cd $(SRC_SS_NAME) ; \
-	ac_cv_prog_PCRE_CONFIG="$(STAGEDIR)/bin/pcre-config" \
-	./configure \
-		--prefix=/usr \
-		--disable-documentation \
-		--disable-ssp \
-		--disable-assert \
-		--host=$(HOST_TARGET) \
-		--build=$(HOST_BUILD) ; \
+	(  mkdir -p $(SRC_SS_NAME)/build && cd $(SRC_SS_NAME)/build ; \
+                cmake \
+                        -DCMAKE_TOOLCHAIN_FILE=../../cross-mipsel-linux.cmake \
+                        -DCMAKE_INSTALL_PREFIX=/usr \
+                        -DWITH_DOC_MAN=OFF \
+                        -DWITH_DOC_HTML=OFF \
+                        -DDISABLE_SSP=ON \
+                        -DWITH_STATIC=OFF \
+                        -DBUILD_TESTING=OFF \
+                        -DCMAKE_BUILD_TYPE=Release \
+                        -DCMAKE_C_FLAGS="-O2 -fno-stack-protector -U_FORTIFY_SOURCE" \
+                        -DCMAKE_CXX_FLAGS="-O2 -fno-stack-protector -U_FORTIFY_SOURCE" \
+                        -DCMAKE_EXE_LINKER_FLAGS="-fno-stack-protector -L$(STAGEDIR)/lib -lcares -lmbedx509 -lmbedcrypto -lmbedtls -lz" \
+			-DCMAKE_SHARED_LINKER_FLAGS="-fno-stack-protector" \
+                        -DMBEDTLS_INCLUDE_DIR=$(STAGEDIR)/include \
+                        -DCARES_INCLUDE_DIR=$(STAGEDIR)/include \
+                        .. ; \
 	)
 
 clean: clean_ssr clean_ss
@@ -100,9 +108,7 @@ clean_ssr:
 	fi )
 
 clean_ss:
-	( if [ -f $(SRC_SS_NAME)/Makefile ] ; then \
-		$(MAKE) -C $(SRC_SS_NAME) distclean ; \
-	fi )
+	rm -rf $(SRC_SS_NAME)/build
 
 romfs:
 ifeq ($(CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS),y)
@@ -110,12 +116,13 @@ ifeq ($(CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS),y)
 	$(ROMFSINST) $(THISDIR)/scripts/ /usr/bin/
 	$(ROMFSINST) $(THISDIR)/gfwlist/gfwlist.bz2 /etc_ro/gfwlist.bz2
 	$(ROMFSINST) -p +x $(THISDIR)/$(SRC_SSR_NAME)/src/ss-redir /usr/bin/ssr-redir
-#	$(ROMFSINST) -p +x $(THISDIR)/$(SRC_SSR_NAME)/src/ss-local /usr/bin/ssr-local
-	$(ROMFSINST) -p +x $(THISDIR)/$(SRC_SS_NAME)/src/ss-redir /usr/bin/ss-orig-redir
-#	$(ROMFSINST) -p +x $(THISDIR)/$(SRC_SS_NAME)/src/ss-local /usr/bin/ss-orig-local
+	#$(ROMFSINST) -p +x $(THISDIR)/$(SRC_SSR_NAME)/src/ss-local /usr/bin/ssr-local
+	$(ROMFSINST) -p +x $(THISDIR)/$(SRC_SS_NAME)/build/shared/bin/ss-redir /usr/bin/ss-orig-redir
+	$(ROMFSINST) -p +x $(THISDIR)/$(SRC_SS_NAME)/build/shared/bin/ss-local /usr/bin/ss-local
+	cp -fP $(STAGEDIR)/lib/libpcre2-8.so* $(ROMFSDIR)/lib
 	ln -sf /var/ss-redir $(ROMFSDIR)/usr/bin/ss-redir
-#	ln -sf /var/ss-tunnel $(ROMFSDIR)/usr/bin/ss-local
+	#ln -sf /var/ss-tunnel $(ROMFSDIR)/usr/bin/ss-local
 endif
 ifeq ($(CONFIG_FIRMWARE_INCLUDE_SSSERVER),y)
-	$(ROMFSINST) -p +x $(THISDIR)/$(SRC_SS_NAME)/src/ss-server /usr/bin/ss-server
+	$(ROMFSINST) -p +x $(THISDIR)/$(SRC_SS_NAME)/build/shared/bin/ss-server /usr/bin/ss-server
 endif
