@@ -1,12 +1,17 @@
 SRC_NAME=zlib-1.3.1
 SRC_URL=http://www.zlib.net/$(SRC_NAME).tar.gz
 
+SRC_SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+
 all: download_test extract_test config_test
 	$(MAKE) -j$(HOST_NCPU) -C $(SRC_NAME)
 
 download_test:
 	( if [ ! -f $(SRC_NAME).tar.gz ]; then \
 		wget -t5 --timeout=20 --no-check-certificate -O $(SRC_NAME).tar.gz $(SRC_URL); \
+	fi ; \
+	if [ -n "$(SRC_SHA256)" ]; then \
+		echo "$(SRC_SHA256)  $(SRC_NAME).tar.gz" | sha256sum -c - ; \
 	fi )
 
 extract_test:

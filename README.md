@@ -1,6 +1,6 @@
-![CI](https://github.com/hanwckf/rt-n56u/workflows/CI/badge.svg)
-![GitHub All Releases](https://img.shields.io/github/downloads/hanwckf/rt-n56u/total)
-[![release](https://img.shields.io/github/release/hanwckf/rt-n56u.svg)](https://github.com/hanwckf/rt-n56u/releases)
+![CI](https://github.com/Joe-Jack/wr1200js_router/actions/workflows/CI.yml/badge.svg)
+![GitHub All Releases](https://img.shields.io/github/downloads/Joe-Jack/wr1200js_router/total)
+[![release](https://img.shields.io/github/release/Joe-Jack/wr1200js_router.svg)](https://github.com/Joe-Jack/wr1200js_router/releases)
 
 # README #
 
@@ -26,18 +26,24 @@ Contributors of this project are not responsible for what happens next.
 ### 特别说明 ###
 * 汉化字典来自：https://github.com/gorden5566/padavan
 * 更新日志：https://www.jianshu.com/p/d76a63a12eae
-* 默认512M 内存，如需修改到默认的128M，trunk/configs/boards/WR1200JS/kernel-3.4.x.config, 请删除
-CONFIG_RT2880_DRAM_512M=y
-CONFIG_RALINK_RAM_SIZE=512
-并添加
-CONFIG_RT2880_DRAM_128M=y
-CONFIG_RALINK_RAM_SIZE=128
+* 本仓库的 WR1200JS 配置固定为 128M 内存（CONFIG_RT2880_DRAM_128M=y、
+  CONFIG_RALINK_RAM_SIZE=128），CI 也只构建这一种，不需要再改配置
+* 固件获取方式：
+  - Actions 里对应提交的 run → Artifacts（需登录 GitHub，保留 90 天）
+  - 或打一个 Release，CI 会把 .trx 直接上传到该 Release，公开可下载
 
 ***
 
+### 本 fork 的改动 ###
+- 只面向 WR1200JS 128M 内存，CI 单矩阵构建，固件类型固定为 mt7621-usb-128m
+- 移除 PPTP 服务器：内核不再启用 CONFIG_PPTP，用户态 pptpd、rc 启动分支、
+  Web 选项和 merge 拷贝清单一并删除
+- trunk/user/obfs 保持本仓库原有版本，不跟随上游
+- 同步上游时按最终状态压成一个提交，不保留上游历史
+
 ### 固件特点 ###
 - 使用[gorden5566](https://github.com/gorden5566/padavan)的汉化字典
-- aria2前端更换为[AriaNg](https://github.com/mayswind/AriaNg)
+- aria2 前端为预压缩的 [webui-aria2](https://github.com/ziahamza/webui-aria2)（只保留简体中文和英文）
 - [curl](https://github.com/curl/curl)可选编译可执行程序 ```CONFIG_FIRMWARE_INCLUDE_CURL```
 - 使用了[PROMETHEUS](http://pm.freize.net/index.html)提供的部分补丁
 - 使用了[Linaro1985/padavan-ng](https://gitlab.com/padavan-ng/padavan-ng)的部分软件包
@@ -121,7 +127,7 @@ sudo yum install ncurses-* flex byacc bison zlib-* gmp-* mpfr-* gettext \
 * 克隆源码
 
 ```shell
-git clone --depth=1 https://github.com/soulherats/wr1200js_router.git /opt/rt-n56u
+git clone --depth=1 https://github.com/Joe-Jack/wr1200js_router.git /opt/rt-n56u
 ```
 
 * 准备工具链
