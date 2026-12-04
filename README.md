@@ -36,6 +36,7 @@ CONFIG_RALINK_RAM_SIZE=128
 ***
 
 ### 固件特点 ###
+- WPA3 安全支持
 - 使用[gorden5566](https://github.com/gorden5566/padavan)的汉化字典
 - aria2前端更换为[AriaNg](https://github.com/mayswind/AriaNg)
 - [curl](https://github.com/curl/curl)可选编译可执行程序 ```CONFIG_FIRMWARE_INCLUDE_CURL```
