@@ -24,7 +24,21 @@ jobs:
       - name: Prepare environment
         run: |
           sudo apt update
-          sudo apt install libtool gperf python3-docutils autopoint gettext pkg-config bison autoconf libltdl-dev p7zip-full help2man libtool libtool-bin
+          sudo apt install -y libtool gperf python3-docutils autopoint gettext pkg-config bison autoconf libltdl-dev p7zip-full help2man libtool libtool-bin \
+              build-essential \
+              gcc \
+              g++ \
+              make \
+              bison \
+              flex \
+              texinfo \
+              help2man \
+              gawk \
+              libtool-bin \
+              libncurses-dev \
+              wget \
+              curl \
+              ca-certificates
       - name: Setup upterm session
         uses: owenthereal/action-upterm@v1
         if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.debug_enabled == 'yes' }}
