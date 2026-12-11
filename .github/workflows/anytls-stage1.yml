@@ -1,0 +1,34 @@
+name: WR1200JS AnyTLS client probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/anytls-stage1
+      - name: Test build guards
+        run: python3 -B -m unittest discover -s ci/anytls-stage1 -p 'test_*.py' -v
+      - name: Install user-mode emulator on the disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+      - name: Build and verify the standalone client
+        run: bash ci/anytls-stage1/build.sh
+      - name: Keep verified artifacts only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wr1200js-anytls-stage1-${{ github.sha }}
+          path: |
+            stage1-out/anytls-client-mipsel.tar.gz
+            stage1-out/anytls-client-mipsel.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
